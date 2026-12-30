@@ -1,0 +1,57 @@
+{
+  "name": "hetal-erp",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "yarn@4.19.0",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "yarn workspace @hetal/web dev",
+    "dev:desktop": "yarn workspace @hetal/desktop dev",
+    "build": "yarn workspace @hetal/web build",
+    "start": "yarn workspace @hetal/web start",
+    "build:desktop": "yarn workspace @hetal/desktop build",
+    "dist:desktop": "yarn workspace @hetal/desktop dist",
+    "db:local": "yarn workspace @hetal/web db:local",
+    "db:generate": "yarn workspace @hetal/web db:generate",
+    "db:migrate": "yarn workspace @hetal/web db:migrate",
+    "admin:create": "yarn workspace @hetal/web admin:create",
+    "mfa:reset": "yarn workspace @hetal/web mfa:reset",
+    "catalogue:load": "yarn workspace @hetal/web catalogue:load",
+    "catalogue:refresh": "yarn workspace @hetal/web catalogue:refresh",
+    "website:fetch": "yarn workspace @hetal/web website:fetch",
+    "demo": "yarn workspace @hetal/web demo",
+    "sample:up": "yarn workspace @hetal/web sample:up",
+    "dummy:add": "yarn workspace @hetal/web dummy:add",
+    "dummy:remove": "yarn workspace @hetal/web dummy:remove",
+    "typecheck": "yarn workspaces foreach --all run typecheck"
+  },
+  "dependenciesMeta": {
+    "@embedded-postgres/darwin-arm64": {
+      "built": true
+    },
+    "@embedded-postgres/darwin-x64": {
+      "built": true
+    },
+    "@embedded-postgres/linux-x64": {
+      "built": true
+    },
+    "@embedded-postgres/windows-x64": {
+      "built": true
+    },
+    "electron": {
+      "built": true
+    },
+    "esbuild": {
+      "built": true
+    },
+    "sharp": {
+      "built": true
+    }
+  }
+}
