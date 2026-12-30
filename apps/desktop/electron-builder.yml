@@ -1,0 +1,37 @@
+appId: com.hetalshomemade.erp
+productName: Hetal Homemade's ERP
+electronVersion: 45.8.2
+directories:
+  output: release
+  buildResources: build
+# Everything is bundled by Vite and esbuild, so no node_modules ship.
+files:
+  - dist/**
+  - dist-electron/**
+  - build/icon.png
+  - build/icon.ico
+  - package.json
+npmRebuild: false
+win:
+  target: [nsis]
+  icon: build/icon.ico
+# Built on a Mac with `yarn workspace @hetal/desktop dist:mac` (docs/deploy.md).
+mac:
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  icon: build/icon-mac.png
+  category: public.app-category.business
+  artifactName: HetalHomemadeERP-${version}-${arch}.${ext}
+  # Ad-hoc signature: enough for Apple silicon to run the app, not enough for Gatekeeper to trust it. With an Apple
+  # Developer ID, remove `identity` (the keychain's certificate is used), set `hardenedRuntime: true` and `notarize: true`.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Hetal Homemade's ERP
+  artifactName: HetalHomemadeERP-Setup-${version}.${ext}

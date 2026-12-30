@@ -1,0 +1,36 @@
+{
+  "name": "@hetal/desktop",
+  "productName": "Hetal Homemade's ERP",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hetal's Homemade order desk for Windows and macOS",
+  "author": "Prepseed",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "vite build && node scripts/build-main.mjs",
+    "start": "electron .",
+    "dist": "node scripts/require-server.mjs && yarn build && electron-builder --win",
+    "dist:mac": "node scripts/require-server.mjs && yarn build && electron-builder --mac",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@hetal/core": "workspace:*",
+    "@hetal/screens": "workspace:*",
+    "@hetal/ui": "workspace:*",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "electron": "45.8.2",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.0",
+    "rcedit": "^5.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "^4.3.3",
+    "typescript": "~5.9.3",
+    "vite": "^8.0.0"
+  }
+}

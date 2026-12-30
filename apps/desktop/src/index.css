@@ -1,0 +1,5 @@
+@import "../../../packages/ui/src/theme/index.css";
+
+#root {
+  height: 100%;
+}
