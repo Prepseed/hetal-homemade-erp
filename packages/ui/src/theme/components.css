@@ -1,0 +1,312 @@
+/*
+ * Base rules and the few shared component classes. Everything else is Tailwind utilities inside the ui primitives.
+ */
+
+/*
+ * MUST be in @layer base. Unlayered CSS always beats every `@layer utilities` rule, so a bare `* { border-color: ... }` would
+ * override each `border-red-400`, `focus:border-brand-500`, `border-b-brand-600` ... and no coloured border would ever show.
+ */
+@layer base {
+  *,
+  ::after,
+  ::before {
+    border-color: var(--color-border);
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-scrollbar) transparent;
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  body {
+    -webkit-font-smoothing: antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  /* Titles balance their lines instead of leaving one orphan word. */
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  h1,
+  h2 {
+    font-family: var(--font-display);
+  }
+
+  /* The ONE focus ring: 2 px brand-600 (3.4:1 on white), offset 2. It is a base rule, so an element that draws its own (`focus-visible:ring-2`
+     + `focus-visible:outline-none`, which every primitive does) still wins, and a bare link or a custom control gets this one for free. */
+  :focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  /* Tailwind's reset leaves buttons with the arrow cursor. */
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  summary {
+    cursor: pointer;
+  }
+
+  /* Selected text: the one yellow, ink on top. */
+  ::selection {
+    background-color: var(--color-brand-200);
+    color: var(--color-ink);
+  }
+}
+
+@layer components {
+  /* One definition for every text-like control (<Input>, <Select>, <Textarea>); <Field> wraps it with label + error.
+     Edge: `border-control` (3:1 against the surface, WCAG 1.4.11; slate-300 was 1.5:1), hover one step darker.
+     Focus: border AND a 1 px ring in brand-600 = a 2 px solid brand-600 outline (the old brand-500 was 2.0:1 on white, under the 3:1 minimum).
+     Invalid: red-600 (4.8:1 on white; red-400 was 2.8:1), in the dark theme red-600 is the light red. */
+  .input {
+    @apply w-full rounded-control border border-border-control bg-surface px-2.5 py-1.5 text-sm text-slate-900 shadow-xs;
+    @apply transition-[border-color,box-shadow,background-color] duration-(--motion-fast) ease-(--ease-standard);
+    @apply placeholder:text-slate-400 hover:border-slate-400;
+    @apply focus:border-brand-600 focus:ring-4 focus:ring-brand-100 focus:outline-none;
+    @apply disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-400 disabled:hover:border-border-control;
+  }
+  .input[aria-invalid="true"] {
+    @apply border-red-600 hover:border-red-700 focus:border-red-600 focus:ring-red-600;
+  }
+
+  /* Check box and radio, drawn by us (not the browser's): a browser draws the unchecked box with a faint, engine-specific edge (Safari's is about 1.7:1) and
+     ignores border-color on a native control, so the edge could not be made 3:1 in every browser. 16 px box, `border-control` edge, a brand-600 fill with the
+     logo black glyph when checked (indeterminate shows a bar). The glyph is a clip-path on ::before, so it is a real element of the input and follows
+     `prefers-reduced-motion` (motion.css) and forced-colors (below). Used by <Checkbox> and <RadioGroup>; a hand-written <input type="checkbox|radio"> can add the class. */
+  .checkbox,
+  .radio {
+    @apply inline-grid size-4 shrink-0 cursor-pointer appearance-none place-content-center border border-border-control bg-surface;
+    @apply transition-[background-color,border-color] duration-(--motion-fast) ease-(--ease-standard);
+    @apply hover:border-slate-500 focus-visible:ring-2 focus-visible:ring-brand-600 focus-visible:ring-offset-1 focus-visible:outline-none;
+    @apply disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-border-control;
+  }
+  .checkbox {
+    @apply rounded;
+  }
+  .radio {
+    @apply rounded-full;
+  }
+  .checkbox::before,
+  .radio::before {
+    content: "";
+    background-color: var(--color-on-brand);
+    transform: scale(0);
+    transition: transform var(--motion-fast) var(--ease-standard);
+  }
+  .checkbox::before {
+    width: 0.625rem;
+    height: 0.625rem;
+    clip-path: polygon(14% 44%, 0 65%, 50% 100%, 100% 16%, 80% 0%, 43% 62%);
+  }
+  .radio::before {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 9999px;
+  }
+  .checkbox:checked,
+  .checkbox:indeterminate,
+  .radio:checked {
+    @apply border-brand-600 bg-brand-600 hover:border-brand-600;
+  }
+  .checkbox:checked::before,
+  .radio:checked::before {
+    transform: scale(1);
+  }
+  .checkbox:indeterminate::before {
+    clip-path: polygon(0 38%, 100% 38%, 100% 62%, 0 62%);
+    transform: scale(1);
+  }
+  .checkbox[aria-invalid="true"],
+  .radio[aria-invalid="true"] {
+    @apply border-red-600;
+  }
+  /* A finger: the 16 px box is the visible part, the hit area grows to 44 px (an invisible ::after of the input; clicks on it reach the input). */
+  @media (pointer: coarse) {
+    .checkbox,
+    .radio {
+      position: relative;
+    }
+    .checkbox::after,
+    .radio::after {
+      content: "";
+      position: absolute;
+      inset: -0.875rem;
+    }
+  }
+  /* High-contrast / forced colours replace every colour with the system's: say which system colour the glyph and the checked fill are. */
+  @media (forced-colors: active) {
+    .checkbox:checked,
+    .checkbox:indeterminate,
+    .radio:checked {
+      background-color: Highlight;
+      border-color: Highlight;
+    }
+    .checkbox::before,
+    .radio::before {
+      background-color: HighlightText;
+      forced-color-adjust: none;
+    }
+  }
+  /* A phone: 16 px so iOS does not zoom the page when a field gets focus (a `text-xs` / `text-sm` on the control itself still wins), and a 44 px tall
+     target for a finger (WCAG 2.5.8; a mouse keeps the compact height). */
+  @media (pointer: coarse) {
+    .input {
+      font-size: 1rem;
+      line-height: 1.5rem;
+      min-height: 2.75rem;
+    }
+  }
+
+  /* Skeleton: the shape of the content with a soft light passing over it. Size it with width / height / radius utilities. */
+  .skeleton {
+    background-color: var(--color-skeleton-base);
+    background-image: linear-gradient(100deg, transparent 35%, var(--color-skeleton-highlight) 50%, transparent 65%);
+    background-size: 250% 100%;
+    background-repeat: no-repeat;
+    animation: k-shimmer 1.5s linear infinite;
+  }
+
+  /* The surface of an interactive card: it lifts a hair and gets a softer, larger shadow on hover. */
+  .card-interactive {
+    transition:
+      transform var(--motion-base) var(--ease-standard),
+      box-shadow var(--motion-base) var(--ease-standard);
+  }
+  .card-interactive:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-lg);
+  }
+  .card-interactive:active {
+    transform: scale(0.99);
+  }
+
+  /* Frosted bar (sticky headers): translucent with a blur and a hairline. */
+  .glass {
+    background-color: var(--glass);
+    -webkit-backdrop-filter: blur(12px) saturate(1.4);
+    backdrop-filter: blur(12px) saturate(1.4);
+  }
+
+  /* A block that stands on the page: the surface of a Card without its padding (an empty state, a list, a table). */
+  .panel {
+    @apply rounded-card bg-surface shadow-sm ring-1 ring-border;
+  }
+
+  /*
+   * One quiet table for every list: `<div class="table-card"><table class="table-quiet">`. Small muted headings, hairlines between rows, a tint on
+   * hover, and a row with `aria-selected="true"` gets a warm tint with an orange edge. A utility on a cell (`text-right`, `px-4`) still wins.
+   */
+  .table-card {
+    @apply max-w-full overflow-x-auto rounded-card bg-surface shadow-sm ring-1 ring-border;
+    /* Swiping a wide table to its end must not go on to "back" in the browser. */
+    overscroll-behavior-x: contain;
+  }
+  .table-quiet {
+    @apply w-full text-sm;
+  }
+  .table-quiet thead th {
+    @apply border-b border-border px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap text-slate-500;
+  }
+  .table-quiet tbody td {
+    @apply px-2.5 py-1.5;
+  }
+  .table-quiet tr > :first-child {
+    padding-left: 0.75rem;
+  }
+  .table-quiet tr > :last-child {
+    padding-right: 0.75rem;
+  }
+  .table-quiet tbody tr {
+    @apply border-b border-border transition-colors duration-(--motion-fast) last:border-0 hover:bg-slate-50;
+  }
+  .table-quiet tbody tr[aria-selected="true"] {
+    background-color: color-mix(in srgb, var(--color-brand-100) 70%, var(--color-surface));
+    box-shadow: inset 3px 0 0 var(--color-brand-600);
+  }
+}
+
+/*
+ * Closed off-canvas panels keep their `shadow-xl` (the mobile Drawer slides its panel out of view with a transform, inside an `inert` wrapper).
+ * The overlay shadow is wide (32 px blur), so on a closed drawer it would leak a grey band into the left edge of the page. An inert subtree is
+ * never interactive, and a visible one is only mid-transition, so it carries no shadow. Unlayered on purpose: it must beat the `shadow-*` utility.
+ */
+[inert] .shadow-xl,
+[inert] .shadow-2xl {
+  box-shadow: none;
+}
+
+/*
+ * Fixed pixel text sizes follow the "Text size" preference too. An arbitrary `text-[11px]` ignores the root font size (that is what makes every rem-based size
+ * scale), so those four values (44 uses, mostly captions, chart labels and chips) are re-declared here with the same factor. Unlayered on purpose: it must beat the
+ * `text-[..]` utility. At 100 % the value is unchanged.
+ */
+.text-\[10px\] {
+  font-size: calc(10px * var(--text-scale, 1));
+}
+.text-\[11px\] {
+  font-size: calc(11px * var(--text-scale, 1));
+}
+.text-\[13px\] {
+  font-size: calc(13px * var(--text-scale, 1));
+}
+.text-\[15px\] {
+  font-size: calc(15px * var(--text-scale, 1));
+}
+
+/*
+ * Chart states: the fills of the Monitor charts (activity heat map, day timeline, columns) and of their legends. ONE definition, so a legend swatch can never
+ * differ from its marks; dark.css re-declares them for the dark theme (the slate scale inverts there, which would turn "break" into the brightest grey).
+ * Each mark carries a 3:1 edge against the page (a gold or grey inset hairline) where its fill alone does not reach it; "nothing recorded" is an absence, so it
+ * has none. Unlayered: a utility on the same element (`rounded-*`, `hover:opacity-*`) never touches the colour.
+ */
+.chart-active {
+  background-color: var(--color-brand-500);
+  box-shadow: inset 0 0 0 1px var(--color-brand-600);
+}
+.chart-low {
+  background-color: var(--color-brand-200);
+  box-shadow: inset 0 0 0 1px var(--color-brand-600);
+}
+.chart-idle {
+  background-color: var(--color-slate-300);
+  box-shadow: inset 0 0 0 1px var(--color-slate-500);
+}
+.chart-break {
+  background-color: var(--color-slate-600);
+}
+.chart-none {
+  background-color: var(--color-slate-100);
+}
+.chart-manual {
+  background-color: var(--color-brand-200);
+  box-shadow: inset 0 0 0 1px var(--color-brand-600);
+}
+
+/*
+ * The red asterisk of a required field is `text-red-500` in a few components (Field uses red-600): red-500 on white is 3.8:1, red-600 is 4.8:1. Every such mark is an
+ * `aria-hidden` span, so this one rule lifts them all. Delete it once the remaining components (forms, pickers) use `text-red-600` themselves.
+ */
+[aria-hidden="true"].text-red-500 {
+  color: var(--color-red-600);
+}
+
+/*
+ * FormActions: on a phone the action bar is glued to the bottom of <main> (the scroller). The browser scrolls a focused field to the very bottom edge of the scroller, which is exactly
+ * where the bar is, so Tab on a long form left up to 10 focus stops half hidden behind it (found by the keyboard walk of the wave-3 QA at 390 px). Reserving the bar's height as
+ * scroll-padding makes "scroll into view" stop above the bar (a bar with the "Unsaved changes" line is about 100 px, hence 7 rem). Only while a bar is actually stuck: it lets go while the
+ * on-screen keyboard is up (then it is not marked), and from `md` up it is a plain inline row, so the media query matches Tailwind's md breakpoint (48 rem).
+ */
+@media (max-width: 47.9988rem) {
+  #main-content:has([data-form-actions="stuck"]) {
+    scroll-padding-bottom: 7rem;
+  }
+}

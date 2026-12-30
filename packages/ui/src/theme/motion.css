@@ -1,0 +1,357 @@
+/*
+ * Motion. No animation library: CSS keyframes and a few classes. Numbers and curves are the mobile app's `KMotion`
+ * (fast 120 / base 200 / slow 300 ms, stagger 40 ms; standard, emphasized and exit curves): see tokens.css.
+ *
+ * Rules: animate transform and opacity only (never width / height / top, except the sidebar in wave 2); every effect has an end state
+ * that is the normal, un-animated state (`animation-fill-mode: backwards`), so removing the class or turning motion off leaves nothing
+ * behind; reduced motion is decided in ONE block at the bottom of this file.
+ */
+
+/* ---- keyframes ---------------------------------------------------------------------------------------------------------------- */
+
+@keyframes k-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A page or a block arriving: fades in and rises 6 px. */
+@keyframes k-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* A list row arriving: a smaller rise, staggered through `--i`. */
+@keyframes k-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* A popover / menu / dialog opening from its anchor. */
+@keyframes k-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes k-pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+/* A phone sheet rising. */
+@keyframes k-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+/* Overlays leaving (usePresence keeps them mounted for these): half as long as they took to arrive, on the exit curve. `forwards` holds the end frame. */
+@keyframes k-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes k-sheet-out {
+  to {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+/* A dialog on a desktop screen: scales up from just under full size. */
+@keyframes k-dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes k-dialog-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes k-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* Skeleton: a soft light passing over the shape. Both ends are the base colour, so a frozen (reduced-motion) frame is plain grey. */
+@keyframes k-shimmer {
+  from {
+    background-position: 150% 0;
+  }
+  to {
+    background-position: -50% 0;
+  }
+}
+
+/* A bar filling from empty on first paint (the end state is the bar's inline `transform: translateX(...)`). */
+@keyframes k-bar-fill {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+/* An indeterminate bar: a segment sweeping across the track. */
+@keyframes k-bar-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(260%);
+  }
+}
+
+/* The top-of-page navigation bar: fills quickly to about 70 %, then crawls. It stays invisible for the first ~100 ms (animation-delay
+   with `both`), so a navigation that is already done by then never flashes it. */
+@keyframes k-nav-run {
+  0% {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+  1% {
+    opacity: 1;
+    transform: scaleX(0);
+  }
+  12% {
+    transform: scaleX(0.7);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleX(0.92);
+  }
+}
+
+/* A column growing from its base. */
+@keyframes k-grow-up {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+/* The sign-in card arriving: a longer rise than a page block, from just under full size. */
+@keyframes k-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.98);
+  }
+}
+
+/* The slow drift of the light behind the sign-in card. */
+@keyframes k-drift {
+  50% {
+    transform: translate3d(4%, -6%, 0) scale(1.12);
+  }
+}
+
+/* ---- classes ------------------------------------------------------------------------------------------------------------------ */
+/* In the components layer on purpose: a utility on the element itself (animate-pulse, animate-none) must still win. */
+@layer components {
+
+  .fade-in {
+    animation: k-fade-in var(--motion-base) var(--ease-standard) backwards;
+  }
+
+  .rise-in {
+    animation: k-rise-in var(--motion-base) var(--ease-emphasized) backwards;
+  }
+
+  /* Route change. `(app)/template.tsx` wraps the page in `.page-enter` (display: contents, so it draws no box) and Next re-mounts the
+     page on every navigation. Only AFTER the first client-side navigation: NavProgress sets `html[data-navigated]`, so the very first
+     (server-rendered) paint never animates and nothing flashes. The skeleton (`[data-skeleton]`) only fades. */
+  html[data-navigated] .page-enter > * {
+    animation: k-rise-in var(--motion-base) var(--ease-emphasized) backwards;
+  }
+  html[data-navigated] .page-enter > [data-skeleton] {
+    animation: k-fade-in 150ms var(--ease-standard) backwards;
+  }
+
+  /* A screen arriving: its blocks rise one after another. The delay stops growing after the fifth. */
+  .stagger > * {
+    animation: k-rise-in var(--motion-slow) var(--ease-emphasized) backwards;
+  }
+  .stagger > :nth-child(2) {
+    animation-delay: 50ms;
+  }
+  .stagger > :nth-child(3) {
+    animation-delay: 100ms;
+  }
+  .stagger > :nth-child(4) {
+    animation-delay: 150ms;
+  }
+  .stagger > :nth-child(n + 5) {
+    animation-delay: 200ms;
+  }
+  .grow-up {
+    transform-origin: bottom;
+    animation: k-grow-up 520ms var(--ease-emphasized) backwards;
+  }
+  .drift {
+    animation: k-drift 14s ease-in-out infinite;
+  }
+  .card-enter {
+    animation: k-card-in 420ms var(--ease-emphasized) backwards;
+  }
+
+  /* The first rows of a table or a card grid: `style={{ "--i": index }}` (capped by the caller at 6). */
+  .row-enter {
+    animation: k-row-in var(--motion-base) var(--ease-standard) backwards;
+    animation-delay: calc(var(--i, 0) * var(--stagger));
+  }
+
+  /* Popovers, menus, picker panels: scale from the side they hang from. `data-side` is set by FloatingPanel; the default is "from the top". */
+  .pop-in {
+    animation: k-pop-in var(--motion-fast) var(--ease-standard) backwards;
+    transform-origin: var(--pop-origin, top center);
+  }
+  .pop-in[data-side="top"] {
+    --pop-origin: bottom center;
+  }
+
+  /* ProgressBar fill: starts empty once, and glides when the value changes later. */
+  .bar-fill {
+    animation: k-bar-fill var(--motion-slow) var(--ease-emphasized) backwards;
+    transition: transform var(--motion-slow) var(--ease-emphasized);
+  }
+  .bar-sweep {
+    animation: k-bar-sweep 1.4s var(--ease-standard) infinite;
+  }
+
+  .toast-in {
+    animation: k-toast-in var(--motion-base) var(--ease-emphasized) backwards;
+  }
+  .toast-in[data-state="closed"] {
+    animation: k-fade-out var(--motion-fast) var(--ease-exit) forwards;
+    pointer-events: none;
+  }
+
+  /* Dialogs (Modal, ConfirmDialog): the backdrop fades; the panel rises as a sheet on a phone and scales up from .96 from the `sm` breakpoint (40rem).
+     `data-state` comes from usePresence: "open" runs the entrance, "closed" the shorter exit while the dialog is still mounted. */
+  .modal-backdrop[data-state="open"] {
+    animation: k-fade-in var(--motion-base) var(--ease-standard) backwards;
+  }
+  .modal-backdrop[data-state="closed"] {
+    animation: k-fade-out var(--motion-fast) var(--ease-exit) forwards;
+    pointer-events: none;
+  }
+  .modal-panel[data-state="open"] {
+    animation: k-sheet-in var(--motion-base) var(--ease-emphasized) backwards;
+  }
+  .modal-panel[data-state="closed"] {
+    animation: k-sheet-out var(--motion-fast) var(--ease-exit) forwards;
+  }
+  @media (min-width: 40rem) {
+    .modal-panel[data-state="open"] {
+      animation-name: k-dialog-in;
+    }
+    .modal-panel[data-state="closed"] {
+      animation-name: k-dialog-out;
+    }
+  }
+
+  /* Hover and press. `.pressable` is for custom clickable surfaces; Button / IconButton carry the same utilities inside the primitive. */
+  .pressable {
+    transition:
+      transform var(--motion-fast) var(--ease-standard),
+      box-shadow var(--motion-base) var(--ease-standard),
+      background-color var(--motion-fast) var(--ease-standard);
+  }
+  .pressable:active {
+    transform: scale(0.98);
+  }
+
+  /* A block that opens and closes by height without measuring it: put the content in ONE child with `overflow: hidden`.
+     Toggle `data-open`. (Height animates through grid-template-rows, so no script measures anything.) */
+  .collapsible {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--motion-base) var(--ease-standard);
+  }
+  .collapsible[data-open] {
+    grid-template-rows: 1fr;
+  }
+  .collapsible > * {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* The navigation bar (components/layout/NavProgress.tsx draws the element; `html[data-nav-pending]` runs it). Idle: invisible and full
+     width, so when a navigation ends the bar snaps to 100 % and fades out. */
+  .nav-progress {
+    position: fixed;
+    inset: 0 0 auto 0;
+    z-index: 70;
+    height: 2px;
+    transform: scaleX(1);
+    transform-origin: left center;
+    opacity: 0;
+    pointer-events: none;
+    background-color: var(--color-brand-500);
+    transition: opacity 260ms var(--ease-standard);
+  }
+  html[data-nav-pending] .nav-progress {
+    animation: k-nav-run 12s cubic-bezier(0.1, 0.6, 0.2, 1) 100ms both;
+    transition: none;
+  }
+}
+
+/* ---- reduced motion: the ONE block --------------------------------------------------------------------------------------------- */
+/*
+ * Who asks for it: the device (`prefers-reduced-motion`), or the person in the app (`html[data-motion="reduce"]`, set from the
+ * preferences). `html[data-motion="full"]` overrides the device setting. Everything jumps to its end state at once; nothing else in the
+ * code base needs to ask (the 36 older `motion-reduce:` utilities stay harmless).
+ * Exempt: a spinner keeps a SLOW turn (a frozen spinner reads as a hung page), and the navigation bar keeps its start delay.
+ */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) *:not(.animate-spin):not(.nav-progress),
+  html:not([data-motion="full"]) *:not(.animate-spin):not(.nav-progress)::before,
+  html:not([data-motion="full"]) *:not(.animate-spin):not(.nav-progress)::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  html:not([data-motion="full"]) .animate-spin {
+    animation-duration: 2s !important;
+  }
+  /* An indeterminate bar that never moves must still be visible: a static segment, not the end of its sweep (off the track). */
+  html:not([data-motion="full"]) .bar-sweep {
+    animation: none !important;
+    transform: translateX(75%);
+  }
+}
+
+html[data-motion="reduce"] *:not(.animate-spin):not(.nav-progress),
+html[data-motion="reduce"] *:not(.animate-spin):not(.nav-progress)::before,
+html[data-motion="reduce"] *:not(.animate-spin):not(.nav-progress)::after {
+  animation-duration: 0.01ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+html[data-motion="reduce"] .animate-spin {
+  animation-duration: 2s !important;
+}
+html[data-motion="reduce"] .bar-sweep {
+  animation: none !important;
+  transform: translateX(75%);
+}

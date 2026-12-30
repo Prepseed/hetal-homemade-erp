@@ -1,0 +1,97 @@
+/* App-level rules: the desktop-like frame, touch screens and printing. */
+
+/* A screen with little height (a small laptop, a phone held sideways): `short:` and `shorter:` compact the menu. */
+@custom-variant short (@media (max-height: 54.99rem));
+@custom-variant shorter (@media (max-height: 44.99rem));
+/* A phone held sideways, or the smallest desktop window. */
+@custom-variant squat (@media (max-height: 31rem));
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+}
+
+/*
+ * A finger: iOS zooms the whole page when the field being typed into is under 16 px. Unlayered on purpose, so it also beats
+ * a `text-sm` written on one field.
+ */
+@media (pointer: coarse) {
+  input:where(:not([type="checkbox"], [type="radio"], [type="range"], [type="file"])),
+  select,
+  textarea {
+    font-size: max(16px, 1rem);
+  }
+}
+
+/* The on-screen keyboard has taken most of a phone's height: the bottom tab bar gives its row to the form until it is gone. */
+@media (pointer: coarse) and (max-height: 31rem) {
+  body:has(:is(input:not([type="checkbox"], [type="radio"], [type="file"]), textarea):focus) [data-tabbar] {
+    display: none;
+  }
+}
+
+/* Paper only ever shows the print sheet. */
+.print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 12mm;
+  }
+  html,
+  body {
+    height: auto;
+    /* An open dialog locks the page's scrolling, which would cut the paper off after one sheet. */
+    overflow: visible !important;
+    padding: 0 !important;
+    background: #fff !important;
+    color: #000;
+  }
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+  .print-root {
+    display: block;
+  }
+  .page-break {
+    break-after: page;
+  }
+  .page-break:last-child {
+    break-after: auto;
+  }
+  tr,
+  .keep-together {
+    break-inside: avoid;
+  }
+}
+
+/* The desktop app's print preview: where a new sheet of paper starts. */
+@media screen {
+  .print-preview .page-break:not(:last-child) {
+    margin-bottom: 8mm;
+    padding-bottom: 8mm;
+    border-bottom: 1px dashed #94a3b8;
+  }
+}
+
+.print-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.print-table th,
+.print-table td {
+  border: 1px solid #000;
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+.print-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}

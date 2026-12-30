@@ -1,0 +1,179 @@
+/*
+ * Design tokens for Hetal's Homemade: quiet neutrals, white surfaces, and one accent, the orange of the logo.
+ *  - brand-500 is the logo orange: FILLS only, with dark ink on it (never white).
+ *  - brand-600 is the focus ring and selection edge; brand-700 / 800 are for coloured text on white.
+ * Components name a role (bg-surface, text-ink, bg-canvas); no component hard-codes a hex.
+ */
+@theme {
+  /* --font-inter is set by next/font/google on <html> in layout.tsx (self-hosted, no runtime request). */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Noto Sans Gujarati", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+
+  --color-brand-50: #fff6eb;
+  --color-brand-100: #ffebd1;
+  --color-brand-200: #ffd6a0;
+  --color-brand-300: #fbbd6b;
+  --color-brand-400: #f9a640;
+  --color-brand-500: #f7941d;
+  --color-brand-600: #c96a06;
+  --color-brand-700: #975208;
+  --color-brand-800: #784108;
+  --color-brand-900: #5a310a;
+
+  --color-slate-50: #fafafa;
+  --color-slate-100: #f4f4f5;
+  --color-slate-200: #e8e8eb;
+  --color-slate-300: #d8d8dd;
+  --color-slate-400: #a1a1aa;
+  /* Was #737373 (4.42:1 on the canvas, under 4.5). #6b6b6b is the mobile app's `inkSubtle`: 4.9:1 on the canvas, 5.3:1 on white.
+     slate-500 is the app's secondary-text grey (800+ uses), so this one value fixes captions, labels and placeholders everywhere. */
+  --color-slate-500: #696972;
+  --color-slate-600: #52525b;
+  --color-slate-700: #3f3f46;
+  --color-slate-800: #27272a;
+  --color-slate-900: #18181b;
+  --color-slate-950: #09090b;
+
+  --color-ink: #1b1917; /* the black of the logo */
+  --color-canvas: #f4f4f6; /* the page: warm paper */
+  --color-border: #e9e9ec; /* the default hairline: cards, tables, dividers (decorative, never the edge of a control) */
+  /* The edge of an interactive control (input, select, check box, switch, picker box). Kept light for a calm screen: about
+     1.5:1 on white, below the 3:1 that WCAG 1.4.11 asks. For the accessible edge use #858585 (3.7:1 on white). */
+  --color-border-control: #d4d4da;
+  --color-scrollbar: #d4d4da;
+
+  /* Surfaces (roles). `surface` is a card / dialog / table, `surface-raised` sits above it (menus, toasts), `surface-sunken` is recessed
+     (a segmented track, a skeleton well, a disabled input). In light mode surface and raised are both white. */
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f5f5f6;
+
+  /* The focus ring colour (brand-600 in light mode: 3.4:1 on white) and the text on a danger fill. */
+  --color-focus: #c96a06;
+  --color-on-danger: #ffffff;
+  /* The glyph on a brand-600 fill (the tick of a check box, the dot of a radio): the logo black, in both themes (4.9:1 on the light brand-600, 8.4:1 on the dark one). */
+  --color-on-brand: #2e2110;
+
+  /* Skeleton shimmer pair (the sweep passes through the highlight). */
+  --color-skeleton-base: #ececef;
+  --color-skeleton-highlight: #f8f8f9;
+
+  /* Semantic status pairs (background / foreground) used by <StatusBadge> and toasts. */
+  --color-status-neutral-bg: #f1f5f9;
+  --color-status-neutral-fg: #475569;
+  --color-status-info-bg: #dbeafe;
+  --color-status-info-fg: #1d4ed8;
+  --color-status-active-bg: #fef3c7;
+  --color-status-active-fg: #92400e;
+  --color-status-success-bg: #dcfce7;
+  --color-status-success-fg: #166534;
+  --color-status-warning-bg: #ffedd5;
+  --color-status-warning-fg: #9a3412;
+  --color-status-error-bg: #fee2e2;
+  --color-status-error-fg: #991b1b;
+
+  /* Elevation: a hairline first, ONE soft shadow second (mobile `KElevation`). Redefining Tailwind's own shadow steps re-skins every
+     `shadow-*` in the app (68 files) with no edit:
+       shadow-xs  a control (input, button): barely there
+       shadow-sm / shadow-md  a card or table at rest: a hairline-soft 1 px / 3 px shadow (calm pass: it was 3 px down, 14 px blur, a visible "floating card");
+                              the ring-1 hairline carries the edge, the shadow only seats the card on the page
+       shadow-lg  something that lifts (hovered card, a sticky bar)
+       shadow-xl / 2xl  a floating layer (menu, popover, dialog, drawer, toast: mobile `overlay`) */
+  --shadow-2xs: 0 1px 1px 0 var(--elev-line);
+  --shadow-xs: 0 1px 2px 0 var(--elev-line);
+  --shadow-sm: 0 1px 2px 0 var(--elev-line), 0 2px 10px -4px var(--elev-rest);
+  --shadow-md: 0 1px 2px 0 var(--elev-line), 0 2px 10px -4px var(--elev-rest);
+  --shadow-lg: 0 12px 28px -10px var(--elev-lift), 0 2px 8px -4px var(--elev-rest);
+  --shadow-xl: 0 12px 32px 0 var(--elev-overlay), 0 1px 2px 0 var(--elev-overlay);
+  --shadow-2xl: 0 20px 48px 0 var(--elev-overlay), 0 1px 2px 0 var(--elev-overlay);
+
+  /* Radius (mobile `KRadii`): controls 12, cards 16, dialogs and sheets 24. Tailwind's own steps (rounded-lg = 8 ...) stay as they are. */
+  --radius-control: 0.625rem;
+  --radius-card: 0.75rem;
+  --radius-sheet: 1.25rem;
+
+  /* Content widths (`max-w-form` ...). One name per kind of page, so a form is never as wide as a table:
+       form    48rem  a single-column form or a settings card: a line of fields stays readable (about 75 characters)
+       detail  64rem  a record page with a side column, a wizard, a long reading page
+       page    80rem  a list, a table, a dashboard: the widest the content area gets
+     The values are the Tailwind 3xl / 5xl / 7xl steps the app already used, so adopting a name changes nothing on screen. */
+  --container-form: 48rem;
+  --container-detail: 64rem;
+  --container-page: 80rem;
+
+  /* Type scale. One page title, one section title (text-base), body 14 (text-sm), a 13 label, an 11 overline, a 28 stat.
+     `text-page` also sets the line height and the -0.01em tracking, so a title is one class. */
+  --text-page: 1.25rem;
+  --text-page--line-height: 1.75rem;
+  --text-page--letter-spacing: -0.022em;
+  --text-label: 0.8125rem;
+  --text-label--line-height: 1.25rem;
+  --text-overline: 0.6875rem;
+  --text-overline--line-height: 1rem;
+  --text-overline--letter-spacing: 0.06em;
+  --text-stat: 1.25rem;
+  --text-stat--line-height: 1.625rem;
+  --text-stat--letter-spacing: -0.02em;
+  --tracking-title: -0.01em;
+
+  /* Easings (mobile `KMotion`): standard for things that change, emphasized for things that arrive, exit for things that leave. */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+}
+
+/* Plain variables (not utilities): used by the motion classes and as `duration-(--motion-base)` in Tailwind. */
+:root {
+  color-scheme: light;
+
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 360ms;
+  --stagger: 40ms;
+
+  /* The shadow colours of the elevation steps above (dark mode swaps these: a shadow is invisible on a near-black page). */
+  --elev-line: rgb(24 24 27 / 0.04);
+  --elev-rest: rgb(24 24 27 / 0.07);
+  --elev-lift: rgb(24 24 27 / 0.14);
+  --elev-overlay: rgb(24 24 27 / 0.14);
+
+  /* Backdrop of dialogs and drawers, and the glass of the sticky header. */
+  --scrim: rgb(24 24 27 / 0.32);
+  --glass: rgb(255 255 255 / 0.85);
+
+  /* Chart colours (kit/charts), read as `var(--chart-1)` in a style. CATEGORICAL, in this fixed order (colour follows the entity, never its
+     rank; a 6th category folds into "other"): 1 is Hetal orange deepened to a data colour (brand-500 is under 3:1 on white), then blue, aqua,
+     violet, magenta. Checked with the dataviz palette validator on the white card: lightness band, chroma, CVD and normal-vision separation of
+     neighbours, contrast >= 3:1 all pass. NEUTRAL is "other" / context. */
+  --chart-1: #d97c06;
+  --chart-2: #2370cd;
+  --chart-3: #00a888;
+  --chart-4: #6a4ce2;
+  --chart-5: #e24d8b;
+  --chart-neutral: #8a8a86;
+
+  /* Density (Comfortable by default; `html[data-density="compact"]` below). DataTable reads these. */
+  --cell-px: 1rem;
+  --cell-py: 0.875rem;
+  --cell-py-head: 0.75rem;
+}
+
+html[data-density="compact"] {
+  --cell-py: 0.5rem;
+  --cell-py-head: 0.5rem;
+}
+
+/* Text size (Preferences): the root font size, so every rem-based size in the app (Tailwind) scales with it. A fixed pixel size does not: those few
+   (`text-[10px]`, `text-[11px]`, `text-[13px]`, `text-[15px]`) read --text-scale, see components.css. Media-query breakpoints (sm: lg: ...) are in rem of the
+   BROWSER's font size, not of this one, so they do not move: at 125 % a 1280 px window still gets the `lg` layout. */
+:root {
+  --text-scale: 1;
+}
+html[data-text="112"] {
+  font-size: 112%;
+  --text-scale: 1.12;
+}
+html[data-text="125"] {
+  font-size: 125%;
+  --text-scale: 1.25;
+}
