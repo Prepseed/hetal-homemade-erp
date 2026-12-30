@@ -9,6 +9,9 @@
 > - A GitHub secret cannot be read back, and the EC2 instance can be lost. Neither one is a backup.
 > - Never change it once there is data. A restored database only opens with the key it was written with.
 
+> **The GitHub workflows are removed for now.** Nothing deploys or builds on a push. Where this guide mentions GitHub Actions
+> (sections 4, 5, 7 and 8), it applies once they are restored: `git revert ":/Remove the GitHub workflows"`.
+
 ## What runs where
 
 ```
