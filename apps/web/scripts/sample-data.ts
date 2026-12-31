@@ -1,6 +1,8 @@
 /**
- * Dummy data: half a year of an Ahmedabad sweet shop and a fortnight of bookings, dated around today. Every person,
- * number and address is invented. Chance comes from a fixed seed, so a run on the same day books the same orders.
+ * Dummy data: the past months of an Ahmedabad sweet shop (half a year, or back to 1 April if that is longer) and a
+ * fortnight of bookings, dated around today. Every person, number and address is invented. Chance comes from a fixed
+ * seed, so a run on the same day books the same orders. The demo database also gets item codes, suppliers, materials,
+ * their purchases and a few returns.
  *
  * Run by `yarn sample:up` (after the migrations and the catalogue) it writes only to a demo database on this machine.
  *
@@ -16,14 +18,26 @@ import {
   PAYMENT_METHOD_LABELS,
   ROLE_LABELS,
   addDays,
+  type EntryInput,
+  computeBill,
   formatDay,
   formatMoney,
   isLateRequest,
   isSweet,
   itemsTotal,
+  lineTax,
+  materialSchema,
   packsOf,
+  posFinaliseSchema,
   priceForPack,
   priceLines,
+  stampPrices,
+  NO_ORDER_EXTRAS,
+  purchaseActionSchema,
+  purchaseReturnSchema,
+  purchaseSchema,
+  salesReturnSchema,
+  supplierSchema,
   timeLabel,
   todayIso,
   totalBoxes,
@@ -32,15 +46,19 @@ import {
   type Catalogue,
   type Category,
   type FieldChange,
+  type InvoiceBuyer,
+  type InvoiceSnapshot,
+  type InvoiceType,
   type Offer,
   type OrderLine,
   type PackGrams,
   type PaymentMethod,
   type PricedLine,
   type Product,
+  type PurchaseDetail,
   type Role,
 } from "@hetal/core";
-import { count, eq, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import type { Tx } from "../src/server/db/client";
 import { DUMMY_MARK, markedDummy } from "./dummy-mark";
@@ -54,7 +72,7 @@ if (DUMMY) await import("dotenv/config");
 else Object.assign(process.env, demoEnv(process.env.DATABASE_URL || DEMO_DATABASE_URL));
 
 const { closeDb, db } = await import("../src/server/db/client");
-const { auditLog, boxTypes, counters, customers, invoices, offers, orderEvents, orders, paymentPromises, payments, products, settings, users } = await import("../src/server/db/schema");
+const { auditLog, boxTypes, counters, customers, invoices, materials, offers, orderEvents, orders, paymentPromises, payments, products, purchaseReturns, purchases, salesReturns, settings, stockMoves, supplierPayments, users } = await import("../src/server/db/schema");
 const { hashPassword } = await import("../src/server/auth/sessions");
 const { DEFAULT_SETTINGS } = await import("../src/server/services/settings");
 const { BOX_PRICE_LABELS, PRODUCT_PRICE_LABELS } = await import("../src/server/services/priceHistory");
@@ -121,8 +139,13 @@ function steps(start: Date) {
   };
 }
 
-const PAST_DAYS = 180;
+/** 1 April of the financial year we are in. */
+const yearStart = `${Number(today.slice(0, 4)) - (today.slice(5) < "04-01" ? 1 : 0)}-04-01`;
+// The demo reaches back to it, so that the month-wise reports have their months. Beside real records, half a year.
+const PAST_DAYS = DUMMY ? 180 : Math.max(180, daysFrom(yearStart, today));
 const AHEAD_DAYS = 14;
+/** About the same number of orders a day however far back it goes. */
+const ORDERS = Math.round((700 * (PAST_DAYS + 1 + AHEAD_DAYS)) / 195);
 const firstDay = addDays(today, -PAST_DAYS);
 
 /* ---------------------------------------------------------------- festivals */
@@ -159,11 +182,11 @@ const person = (name: string, email: string, phone: string, roles: Role[]): { id
   return DUMMY ? { id: null, name: `${name} (sample)`, email, phone, roles } : { id: known.get(email) ?? id, name, email, phone, roles };
 };
 const admin = person(DUMMY ? "Asha Mehta" : "Demo Admin", DEMO_LOGIN.email, "9000000001", ["admin"]);
-const manager = person("Meera Joshi", "manager@example.com", "9000000002", ["manager"]);
-const sales = person("Kunal Shah", "sales@example.com", "9000000003", ["sales"]);
-const billing = person("Nisha Patel", "billing@example.com", "9000000004", ["billing"]);
-const ravi = person("Ravi Parmar", "delivery1@example.com", "9000000005", ["delivery"]);
-const imran = person("Imran Shaikh", "delivery2@example.com", "9000000006", ["delivery"]);
+const manager = person("Meera Joshi", "manager@hetalshomemade.com", "9000000002", ["manager"]);
+const sales = person("Kunal Shah", "sales@hetalshomemade.com", "9000000003", ["sales"]);
+const billing = person("Nisha Patel", "billing@hetalshomemade.com", "9000000004", ["billing"]);
+const ravi = person("Ravi Parmar", "delivery1@hetalshomemade.com", "9000000005", ["delivery"]);
+const imran = person("Imran Shaikh", "delivery2@hetalshomemade.com", "9000000006", ["delivery"]);
 const team = [admin, manager, sales, billing, ravi, imran];
 type Member = (typeof team)[number];
 /** The real administrator, so that a few follow-ups show under "Mine". */
@@ -184,7 +207,7 @@ const carrier = (): Carrier =>
 /* ---------------------------------------------------------------- catalogue, as it is today */
 
 const byName = (a: { name: string }, z: { name: string }) => a.name.localeCompare(z.name);
-const allProducts: Product[] = (await db().select().from(products)).map((p) => ({ ...p, category: p.category as Category })).sort(byName);
+const allProducts: Product[] = (await db().select().from(products)).map((p) => ({ ...p, code: p.code ?? "", category: p.category as Category })).sort(byName);
 const allBoxes: BoxType[] = (await db().select().from(boxTypes)).map((b) => ({ ...b, allowedCategory: b.allowedCategory as Category | null })).sort(byName);
 if (!allProducts.length || !allBoxes.length) throw new Error("Load the catalogue first (yarn catalogue:load)");
 
@@ -192,6 +215,8 @@ const active: Catalogue = { products: allProducts.filter((p) => p.isActive), box
 const sellable = active.products.filter((p) => packsOf(p).length);
 const sweets = sellable.filter(isSweet);
 const shop = { ...DEFAULT_SETTINGS, ...(await db().select().from(settings).where(eq(settings.id, 1)))[0]?.data };
+// Made up, so that the demo's GST invoices are complete. Real settings are never changed.
+if (!DUMMY && !shop.gstin) shop.gstin = "24AAAAH0000A1Z5";
 
 const audits: { module: string; recordId: string | null; label: string | (() => string); action: string; changes: FieldChange[]; by: Member; at: Date }[] = [];
 function note(module: string, recordId: string | null, label: string | (() => string), action: string, by: Member, when: Date, changes: FieldChange[] = []): void {
@@ -238,15 +263,16 @@ const priceThen = <T extends { id: string }>(item: T, when: Date): T => ({ ...it
 /* ---------------------------------------------------------------- offers */
 
 const offerRows: (Offer & { by: Member })[] = [];
-function offer(name: string, kind: Offer["kind"], value: number, scope: Offer["scope"], on: Category | string | null, startsOn: string, endsOn: string, isActive = true): void {
+function offer(name: string, kind: Offer["kind"], value: number, scope: Offer["scope"], on: Category | string | null, startsOn: string, endsOn: string, isActive = true, code = ""): void {
   const target = scope === "box" ? allBoxes.find((b) => b.name === on) : scope === "product" ? allProducts.find((p) => p.name === on) : null;
   if ((scope === "box" || scope === "product") && !target) return;
   const created = past(addDays(startsOn < today ? startsOn : today, -5), 11);
   const by = chance(0.5) ? manager : admin;
-  const row = { id: uuid(), name, kind, value, scope, category: scope === "category" ? (on as Category) : null, targetId: target?.id ?? null, startsOn, endsOn, isActive, createdBy: by.name, createdAt: created.toISOString(), by };
+  const row = { id: uuid(), name, ...(code ? { code } : {}), kind, value, scope, category: scope === "category" ? (on as Category) : null, targetId: target?.id ?? null, startsOn, endsOn, isActive, createdBy: by.name, createdAt: created.toISOString(), by };
   offerRows.push(row);
   note("offer", row.id, name, "Created", by, created, [
     change("Name", "", name),
+    ...(code ? [change("Coupon code", "", code)] : []),
     change("Discount", "", kind === "percent" ? `${value}% off` : `${formatMoney(value)} off each box`),
     change("Applies to", "", scope === "all" ? "Everything" : scope === "category" ? CATEGORY_LABELS[on as Category] : String(on)),
     change("Starts", "", formatDay(startsOn)),
@@ -271,6 +297,14 @@ const later = festivals.find(([, date]) => date > addDays(today, 14))!;
 offer(`${later[0]} crackle offer`, "percent", 8, "category", "crackle", addDays(later[1], -7), later[1]);
 offer("Weekend fudge offer", "percent", 15, "product", "Chocolate Walnut Fudge", addDays(today, 10), addDays(today, 12));
 offer("Truffle clearance", "percent", 20, "category", "chocolate", addDays(today, -25), addDays(today, 5), false);
+/** The one offer that needs its code typed. */
+const COUPON = { code: "WELCOME10", from: addDays(today, -45), to: addDays(today, 20) };
+offer("New customer coupon", "percent", 10, "all", null, COUPON.from, COUPON.to, true, COUPON.code);
+
+// Its own run of chance, so that the orders come out as before but for the few with something free or a coupon.
+let handSeed = 31_337;
+const byHand = (n: number) => (handSeed = (handSeed * 48_271) % 2_147_483_647) % n;
+const FREE_REASONS = ["Tasting box for a new client", "Replacing sweets that reached damaged", "Festival gift from the owner", "Sample for a wedding booking"];
 
 function catalogueAt(when: Date): Catalogue {
   const day = todayIso(when);
@@ -310,7 +344,7 @@ const people = Array.from({ length: 200 }, (_, i) => {
   const address = corporate
     ? `${int(201, 912)}, ${pick(["Titanium Square", "Shivalik Plaza", "Iscon Elegance", "Corporate House"])}, ${area}, Ahmedabad ${pin}`
     : `${chance(0.5) ? `${pick(["A", "B", "C", "D"])}-${int(101, 904)}` : int(1, 48)}, ${pick(SOCIETIES)}, ${area}, Ahmedabad ${pin}`;
-  const mail = `${name.toLowerCase().replace(/[^a-z]+/g, ".")}@example.com`;
+  const mail = `${name.toLowerCase().replace(/[^a-z]+/g, ".")}@hetalshomemade.com`;
   return {
     id: uuid(),
     name,
@@ -421,7 +455,11 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
   const draft = Array.from({ length: count }, () => makeLine(customer.corporate, festive));
   const issues = validateLines(draft, active, shop);
   if (issues.length) throw new Error(`Sample order breaks a rule: ${issues[0]!.message}`);
-  const lines: PricedLine[] = priceLines(draft, catalogueAt(createdAt));
+  // Now and then the last of several items goes free, and a new customer quotes the coupon.
+  const gift = byHand(100) < 8 && draft.length > 1;
+  const coupon = byHand(100) < 7 && bookedOn >= COUPON.from && bookedOn <= COUPON.to ? COUPON.code : "";
+  const asked = gift ? draft.map((l, i) => (i === draft.length - 1 ? { ...l, complimentary: true } : l)) : draft;
+  const lines: PricedLine[] = stampPrices(priceLines(asked, catalogueAt(createdAt), [], coupon), [], manager.name);
 
   const items = itemsTotal(lines);
   const discount = chance(customer.corporate ? 0.35 : 0.025) ? Math.min(items, Math.max(5000, Math.round((items * int(3, 7)) / 100 / 5000) * 5000)) : 0;
@@ -447,6 +485,7 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
     address: delivery ? customer.address : null,
     notes: chance(0.08) ? pick(["Customer will call to confirm the time", "Send with the menu card", "No plastic bags please", "Gift: do not put the bill in the box"]) : null,
     lines,
+    billing: customer.gstin ? ({ type: "gst", name: customer.name, company: customer.name, gstin: customer.gstin, address: customer.address, stateCode: shop.stateCode } satisfies InvoiceBuyer) : null,
     boxes: totalBoxes(lines),
     itemsTotalPaise: items,
     deliveryFeePaise: fee,
@@ -470,6 +509,12 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
     if (when > order.updatedAt!) order.updatedAt = when;
   };
   log("created", () => `Draft ${order.orderNo} booked (${source})`, booker, createdAt);
+  if (gift) {
+    const given = lines.at(-1)!;
+    const why = FREE_REASONS[byHand(FREE_REASONS.length)]!;
+    order.extras = { ...NO_ORDER_EXTRAS, complimentaryReason: why };
+    note("order", order.id!, () => order.orderNo, "Given free", manager, createdAt, [change("Complimentary", "", `${given.boxes} × ${given.title}`), change("Reason", "", why)]);
+  }
   if (discount) note("order", order.id!, () => order.orderNo, "Discount given", manager, createdAt, [change("Discount", "", formatMoney(discount)), change("Reason", "", reason!)]);
 
   if (plan === "draft") return;
@@ -512,8 +557,34 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
 
   const bill = () => {
     const when = step(int(2, 20));
-    const row = { id: uuid(), invoiceNo: "", orderId: order.id!, revision: order.revision!, totalPaise: order.totalPaise, taxPaise: Math.round((order.totalPaise * shop.gstRatePercent) / (100 + shop.gstRatePercent)), snapshot: null as unknown, createdBy: billing.name, createdAt: when, voidedAt: null as Date | null, voidReason: null as string | null };
+    const row = { id: uuid(), invoiceNo: "", orderId: order.id!, revision: order.revision!, type: "cash" as InvoiceType, totalPaise: order.totalPaise, taxPaise: Math.round((order.totalPaise * shop.gstRatePercent) / (100 + shop.gstRatePercent)), snapshot: null as unknown, createdBy: billing.name, createdAt: when, voidedAt: null as Date | null, voidReason: null as string | null };
     row.snapshot = { lines: order.lines, discountPaise: discount, deliveryFeePaise: order.deliveryFeePaise, customerName: order.customerName, phone: order.phone, gstin: shop.gstin };
+    // A company gets a GST invoice, with its tax worked out as the app works it out.
+    if (order.billing?.type === "gst") {
+      const bill = computeBill({
+        lines: order.lines.map((l) => ({
+          title: l.title,
+          detail: l.complimentary ? [l.detail, "Complimentary"].filter(Boolean).join(" · ") : l.detail,
+          boxes: l.boxes,
+          unitPricePaise: l.unitPricePaise,
+          ...(l.complimentary ? { complimentary: true, listPaise: l.listPricePaise } : {}),
+          ...lineTax(l, active, shop),
+        })),
+        discountPaise: discount,
+        deliveryFeePaise: order.deliveryFeePaise,
+        interState: false,
+      });
+      const snapshot: InvoiceSnapshot = {
+        buyer: order.billing,
+        seller: { name: shop.businessName, address: shop.address, phone: shop.phone, gstin: shop.gstin, stateCode: shop.stateCode },
+        bill,
+        orderNo: "",
+        customerName: order.customerName,
+        phone: order.phone,
+        terms: shop.invoiceTerms,
+      };
+      Object.assign(row, { type: "gst", totalPaise: bill.totalPaise, taxPaise: bill.taxPaise, snapshot });
+    }
     invoiceRows.push({ row, order });
     log("invoice", () => `Invoice ${row.invoiceNo} for ${formatMoney(row.totalPaise)}`, billing, when);
     return row;
@@ -583,7 +654,7 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
       orderId: order.id!,
       method,
       amountPaise: amount,
-      reference: method === "cash" ? null : `${method.toUpperCase()}-${int(100_000, 999_999)}`,
+      reference: method === "cash" ? null : `${method === "cheque" ? "CHQ" : method.toUpperCase()}-${int(100_000, 999_999)}`,
       receivedBy: by,
       channel: door ? "delivery" : "store",
       collectedBy: door ? door.name : billing.name,
@@ -594,14 +665,21 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
     });
     order.paidPaise = order.paidPaise! + amount;
     const where = door ? ` on delivery, collected by ${door.name}` : "";
-    eventRows.push({ id: uuid(), orderId: order.id!, type: "payment", text: `Received ${formatMoney(amount)} by ${method.toUpperCase()}${where}`, userName: by, createdAt: when });
+    eventRows.push({ id: uuid(), orderId: order.id!, type: "payment", text: `Received ${formatMoney(amount)} by ${PAYMENT_METHOD_LABELS[method]}${where}`, userName: by, createdAt: when });
     if (when > order.updatedAt!) order.updatedAt = when;
     if (handedInAt && daysFrom(day, today) <= 6) {
       const details = [change("Amount", "", formatMoney(amount)), change("Method", "", PAYMENT_METHOD_LABELS[method]), change("Collected by", "", door!.name), change("Handed in", "No", "Yes")];
       note("payment", order.id!, () => order.orderNo, "Money handed in", billing, handedInAt, details);
     }
   };
-  const atShop = (): PaymentMethod => weighted<PaymentMethod>(delivery ? [["upi", 60], ["card", 25], ["paytm", 15]] : [["upi", 45], ["cash", 35], ["card", 12], ["paytm", 8]]);
+  const atShop = (): PaymentMethod =>
+    weighted<PaymentMethod>(
+      customer.corporate
+        ? [["bank", 40], ["cheque", 30], ["upi", 20], ["card", 10]]
+        : delivery
+          ? [["upi", 55], ["card", 23], ["paytm", 13], ["bank", 6], ["cheque", 3]]
+          : [["upi", 46], ["cash", 36], ["card", 11], ["paytm", 7]],
+    );
 
   if (level === 3) {
     // Checked and waiting to be billed; some have paid an advance.
@@ -670,7 +748,7 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
   if (!atDoor) return;
 
   const outcome = show.door === "full" ? "full" : show.door === "short" ? pick(["part", "none"]) : weighted([["full", 68], ["later", 13], ["part", 11], ["none", 8]]);
-  const doorMethod = (): PaymentMethod => weighted<PaymentMethod>([["cash", 65], ["upi", 35]]);
+  const doorMethod = (): PaymentMethod => weighted<PaymentMethod>(customer.corporate ? [["cheque", 45], ["upi", 35], ["cash", 20]] : [["cash", 65], ["upi", 35]]);
   if (outcome === "full") return pay(total, step(2), who, doorMethod());
   const part = outcome === "none" ? 0 : Math.round(total / 2 / 10_000) * 10_000;
   pay(part, step(2), who, doorMethod());
@@ -678,7 +756,7 @@ function makeOrder(requiredDate: string, planned: Plan, customer: Person, show: 
   const paidOn = addDays(requiredDate, int(2, 9));
   if (outcome === "later" && paidOn < today) {
     const when = past(paidOn, int(11, 18));
-    pay(balance, when, null, pick<PaymentMethod>(["upi", "cash"]));
+    pay(balance, when, null, pick<PaymentMethod>(customer.corporate ? ["bank", "cheque"] : ["upi", "cash"]));
     promiseRows.push(promise(order, balance, paidOn, "", pick([billing, sales, manager]), "Will pay the rest after delivery", delivered, { status: "kept", by: billing, at: when, remindedAt: at(paidOn, 10) }));
   } else owing.push({ order, balance, since: requiredDate, when: delivered });
 }
@@ -737,7 +815,7 @@ let running = 0;
 let given = 0;
 for (const { date, weight } of calendar) {
   running += weight;
-  const share = Math.round((700 * running) / whole) - given;
+  const share = Math.round((ORDERS * running) / whole) - given;
   given += share;
   const rel = daysFrom(today, date);
   const howMany = rel === 0 ? Math.max(share, TODAY.length) : rel === 1 ? Math.max(share, TOMORROW.length) : share;
@@ -797,6 +875,31 @@ orderRows
     promiseRows.push(promise(order, order.totalPaise, order.requiredDate, order.requiredTime ?? "", assignee(), "Will pay when the order is ready", order.updatedAt!, closed));
   });
 
+/* ---------------------------------------------------------------- who takes it, purchase orders, payment dates */
+
+// Its own run of chance, so that the orders above come out the same with or without these.
+let sideSeed = 77_001;
+const aside = (n: number) => (sideSeed = (sideSeed * 48_271) % 2_147_483_647) % n;
+const byCustomer = new Map(people.map((c) => [c.id, c]));
+
+for (const order of orderRows) {
+  if (order.status === "cancelled") continue;
+  const corporate = byCustomer.get(order.customerId)!.corporate;
+  const contact = corporate ? aside(10) < 9 : order.fulfilment === "delivery" && aside(10) < 3;
+  const po = corporate && aside(10) < 7;
+  // Money still to come: the past dates are overdue, the rest are coming up.
+  const due = order.status === "confirmed" && order.totalPaise > (order.paidPaise ?? 0) && (corporate || aside(10) < 4);
+  if (!contact && !po && !due) continue;
+  order.extras = {
+    ...order.extras,
+    contactName: contact ? `${FIRST[aside(FIRST.length)]} ${LAST[aside(LAST.length)]}` : "",
+    contactPhone: contact ? `90001${10_000 + aside(90_000)}` : "",
+    poNumber: po ? `PO/${order.requiredDate.slice(2, 4)}/${100 + aside(900)}` : "",
+    poDate: po ? todayIso(order.createdAt!) : "",
+    paymentDueDate: due ? addDays(order.requiredDate, corporate ? 15 : 3) : "",
+  };
+}
+
 /* ---------------------------------------------------------------- numbers, in the order things happened */
 
 const inOrder = <T>(list: T[], when: (item: T) => Date) => [...list].sort((a, z) => when(a).getTime() - when(z).getTime());
@@ -808,6 +911,7 @@ let invoiceNo = 0;
 for (const { row, order } of inOrder(invoiceRows, (i) => i.row.createdAt)) {
   row.invoiceNo = `${DUMMY ? "DEMO" : shop.invoicePrefix}/${todayIso(row.createdAt).slice(0, 4)}/${String(++invoiceNo).padStart(5, "0")}`;
   if (!row.voidedAt) order.invoiceNo = row.invoiceNo;
+  if (row.type === "gst") (row.snapshot as InvoiceSnapshot).orderNo = order.orderNo!;
 }
 
 /* ---------------------------------------------------------------- the rest of the history */
@@ -868,6 +972,17 @@ await db().transaction(async (tx) => {
     customers,
     people.map(({ corporate: _corporate, createdAt, ...c }) => ({ ...c, phoneLast4: c.phone.slice(-4), createdAt: createdAt ?? past(addDays(today, -int(1, PAST_DAYS)), int(10, 18)) })),
   );
+  // Short codes, from the initials: "CO" for Cashew Orange.
+  const codes = new Set(allProducts.map((item) => item.code));
+  for (const item of DUMMY ? [] : allProducts) {
+    if (item.code) continue;
+    const words = item.name.split(/[^A-Za-z0-9]+/).filter(Boolean);
+    const base = (words.length > 1 ? words.map((w) => w[0]).join("").slice(0, 4) : (words[0] ?? "IT").slice(0, 3)).toUpperCase();
+    let code = base;
+    for (let n = 2; codes.has(code); n++) code = `${base}${n}`;
+    codes.add(code);
+    await tx.update(products).set({ code }).where(eq(products.id, item.id));
+  }
   await insert(tx, orders, orderRows);
   await insert(
     tx,
@@ -896,8 +1011,284 @@ await db().transaction(async (tx) => {
   }
 });
 
+/* ---------------------------------------------------------------- suppliers, materials and purchases (demo only) */
+
+/**
+ * Through the app's own services, so that batches, costs, payments and dues agree with each other. Answers with what was
+ * bought, and from whom.
+ */
+async function stockTheStore(): Promise<{ supplier: string; detail: PurchaseDetail }[]> {
+  const made: { supplier: string; detail: PurchaseDetail }[] = [];
+  const [{ already } = { already: 0 }] = await db().select({ already: count() }).from(materials);
+  if (already) return made;
+  const { saveSupplier } = await import("../src/server/services/purchasingSuppliers");
+  const { createMaterial } = await import("../src/server/services/materials");
+  const { createPurchase, purchaseAction } = await import("../src/server/services/purchasing");
+  const { takeStock } = await import("../src/server/services/stock");
+  const by = { name: manager.name, id: manager.id };
+  const before = past(addDays(yearStart, -3), 10, 0);
+
+  const SUPPLIERS = [
+    { key: "dairy", name: "Sample Dairy Traders", days: [3, 17] },
+    { key: "nuts", name: "Sample Dry Fruit Merchants", days: [7] },
+    { key: "grocery", name: "Sample Sugar and Cocoa Supply", days: [10] },
+    { key: "packing", name: "Sample Box Makers", days: [14] },
+  ] as const;
+  const supplierIds = new Map<string, string>();
+  for (const [i, s] of SUPPLIERS.entries()) {
+    const saved = await saveSupplier(supplierSchema.parse({ name: s.name, phone: `900020000${i + 1}`, gstin: `24AAAAS000${i + 1}A1Z5`, stateCode: "24", contactName: FIRST[i * 7]!, address: "Ahmedabad" }), by);
+    supplierIds.set(s.key, saved.id);
+  }
+
+  // Code, name, supplier, how it is measured, rupees per kg, litre or piece, how much a time, GST, HSN, low below.
+  const MATERIALS = [
+    ["RM01", "Cashew (kaju)", "nuts", "weight", 850, 45, 5, "0801", 12],
+    ["RM02", "Almond (badam)", "nuts", "weight", 780, 30, 5, "0802", 8],
+    ["RM03", "Pistachio (pista)", "nuts", "weight", 1600, 14, 5, "0802", 5],
+    ["RM04", "Walnut (akhrot)", "nuts", "weight", 1100, 18, 5, "0802", 5],
+    ["RM05", "Sugar", "grocery", "weight", 44, 150, 5, "1701", 40],
+    ["RM06", "Chocolate compound", "grocery", "weight", 480, 35, 18, "1806", 8],
+    ["RM07", "Mava (khoya)", "dairy", "weight", 360, 40, 5, "0402", 10],
+    ["RM08", "Desi ghee", "dairy", "weight", 620, 15, 12, "0405", 5],
+    ["RM09", "Milk", "dairy", "volume", 64, 60, 0, "0401", 15],
+    ["PK01", "Box, 250 g", "packing", "count", 14, 1500, 18, "4819", 300],
+    ["PK02", "Box, 500 g", "packing", "count", 19, 1200, 18, "4819", 250],
+    ["PK03", "Box, 1 kg", "packing", "count", 28, 500, 18, "4819", 150],
+    ["PK04", "Gift sleeve", "packing", "count", 6, 800, 18, "4819", 200],
+    ["PK05", "Carry bag", "packing", "count", 4.5, 1200, 18, "4819", 250],
+    ["PK06", "Shop sticker", "packing", "count", 0.8, 4000, 18, "4821", 800],
+  ] as const;
+  const items: { id: string; code: string; supplier: string; per: number; rupees: number; each: number; gstRate: number; low: number; onHand: number }[] = [];
+  for (const [code, name, supplier, unit, rupees, each, gstRate, hsn, low] of MATERIALS) {
+    const per = unit === "count" ? 1 : 1000;
+    const saved = await createMaterial(
+      materialSchema.parse({ name, code, unit, kind: supplier === "packing" ? "packaging" : "raw", minQty: low * per, reorderQty: each * per, supplierId: supplierIds.get(supplier), hsn, gstRate, notes: "", isActive: true }),
+      by,
+    );
+    await db().update(auditLog).set({ createdAt: before }).where(eq(auditLog.recordId, saved.id));
+    items.push({ id: saved.id, code, supplier, per, rupees, each, gstRate, low: low * per, onHand: 0 });
+  }
+
+  const months: string[] = [];
+  for (let month = yearStart.slice(0, 7); month <= today.slice(0, 7); month = addDays(`${month}-28`, 7).slice(0, 7)) months.push(month);
+  let billNo = 100;
+  for (const [index, month] of months.entries()) {
+    const busy = Math.min(1.5, festivalFactor(`${month}-15`));
+    for (const supplier of SUPPLIERS) {
+      // Packaging is bought every other month.
+      if (supplier.key === "packing" && index % 2) continue;
+      for (const day of supplier.days) {
+        const date = `${month}-${String(day).padStart(2, "0")}`;
+        if (date > today) continue;
+        const bought = items.filter((m) => m.supplier === supplier.key).map((m) => ({ m, qty: Math.round(m.each * busy * (0.85 + aside(30) / 100)) * m.per }));
+        const detail = await createPurchase(
+          purchaseSchema.parse({
+            supplierId: supplierIds.get(supplier.key),
+            orderDate: date,
+            billNo: `SB-${++billNo}`,
+            billDate: date,
+            save: "received",
+            // Rates creep up over the year, so that the older batches cost less than the newer.
+            lines: bought.map(({ m, qty }) => ({ kind: "material", itemId: m.id, qty, ratePaise: Math.round((m.rupees * (1 + index * 0.012) * 100) / 10) * 10, gstRate: m.gstRate, expiresOn: supplier.key === "dairy" && date > addDays(today, -14) ? addDays(today, 2) : null })),
+          }),
+          by,
+        );
+        for (const { m, qty } of bought) m.onHand += qty;
+        made.push({ supplier: supplier.key, detail });
+
+        // Dairy is paid on the day, dry fruits by bank later, groceries by cheque, boxes half now and half later.
+        const total = detail.totalPaise;
+        const half = Math.round(total / 200) * 100;
+        const due: [method: string, amount: number, after: number][] =
+          supplier.key === "dairy"
+            ? [[billNo % 2 ? "upi" : "cash", total, 0]]
+            : supplier.key === "nuts"
+              ? [["bank", total, 15]]
+              : supplier.key === "grocery"
+                ? [["cheque", total, 10]]
+                : [["upi", half, 0], ["bank", total - half, 20]];
+        for (const [method, amountPaise, after] of due) {
+          const paidOn = addDays(date, after);
+          if (paidOn > today) continue;
+          await purchaseAction(detail.id, purchaseActionSchema.parse({ action: "pay", method, amountPaise, paidOn, reference: method === "cash" ? "" : `${method === "cheque" ? "CHQ" : method.toUpperCase()}-${100_000 + aside(900_000)}` }), by);
+          await db().update(supplierPayments).set({ createdAt: past(paidOn, 12, 0) }).where(and(eq(supplierPayments.purchaseId, detail.id), eq(supplierPayments.paidOn, paidOn)));
+        }
+
+        // Dated when it happened, not when this script ran.
+        const when = past(date, 11, 0);
+        await db().update(purchases).set({ createdAt: when, updatedAt: when }).where(eq(purchases.id, detail.id));
+        await db().update(stockMoves).set({ at: when }).where(and(eq(stockMoves.refType, "purchase"), eq(stockMoves.refId, detail.id)));
+        await db().update(auditLog).set({ createdAt: when }).where(eq(auditLog.recordId, detail.id));
+      }
+    }
+
+    // What the kitchen used that month, oldest batches first. Two items are run down, so that low stock shows.
+    const usedOn = `${month}-27` < today ? `${month}-27` : today;
+    const last = index === months.length - 1;
+    for (const m of items) {
+      const qty = last && (m.code === "RM03" || m.code === "PK03") ? m.onHand - Math.floor(m.low / 2) : Math.floor(m.onHand * 0.85);
+      if (qty <= 0) continue;
+      const when = past(usedOn, 18, 0);
+      await db().transaction(async (tx) => {
+        await takeStock(tx, { kind: "material", itemId: m.id, qty, reason: "used", ref: { type: "adjust", label: "Kitchen use" }, byName: by.name });
+        // Inside one transaction `now()` is one moment, so these are the rows just written.
+        await tx.update(stockMoves).set({ at: when }).where(eq(stockMoves.at, sql`now()`));
+      });
+      m.onHand -= qty;
+    }
+  }
+  return made;
+}
+
+/**
+ * A few credit and debit notes, through the returns service, so that money and stock stay in step: a paid order with
+ * its money handed back, orders still owing where it comes off the due, one set of sweets put back into stock, and
+ * goods sent back to two suppliers.
+ */
+async function goodsBack(bought: { supplier: string; detail: PurchaseDetail }[]): Promise<void> {
+  const { createSalesReturn, createPurchaseReturn } = await import("../src/server/services/returns");
+  const clerk = { id: billing.id!, name: billing.name, email: billing.email, roles: billing.roles, permissions: ["billing" as const, "purchase" as const], mfa: "ok" as const, mfaUntil: null, sessionId: "" };
+
+  const gone = orderRows
+    .filter((o) => o.status === "confirmed" && o.invoiceNo && o.handoverAt && (o.fulfilment === "pickup" || o.deliveryStatus === "delivered"))
+    .sort((a, z) => z.handoverAt!.getTime() - a.handoverAt!.getTime());
+  const paid = gone.filter((o) => (o.paidPaise ?? 0) >= o.totalPaise);
+  const owed = gone.filter((o) => (o.paidPaise ?? 0) < o.totalPaise);
+  const cases = [
+    { order: paid[0], restock: false, reason: "One box reached damaged" },
+    { order: owed[0], restock: true, reason: "Sent more boxes than were wanted" },
+    { order: owed[1] ?? paid[1], restock: false, reason: "Customer did not like the taste" },
+  ];
+  for (const { order, restock, reason } of cases) {
+    if (!order) continue;
+    const line = order.lines[0]!;
+    // The method is used only if money has been paid beyond what is then due.
+    await createSalesReturn(order.id!, salesReturnSchema.parse({ lines: [{ lineId: line.id, qty: 1, before: 0 }], reason, restock, refundMethod: "upi" }), clerk);
+  }
+
+  // Cashew from the latest dry fruit purchase (paid: the supplier owes the shop), boxes from the latest packaging one.
+  for (const [supplier, qty, reason] of [["nuts", 2000, "One bag arrived damp"], ["packing", 50, "Boxes crushed in transit"]] as const) {
+    const latest = bought.findLast((b) => b.supplier === supplier);
+    if (!latest) continue;
+    await createPurchaseReturn(latest.detail.id, purchaseReturnSchema.parse({ lines: [{ lineId: latest.detail.lines[0]!.id, qty, before: 0 }], reason }), clerk);
+  }
+}
+if (!DUMMY) await goodsBack(await stockTheStore());
+
+/**
+ * A few Swiggy and Zomato orders over the last week, billed through the counter service: priced to the platform's amount,
+ * taken out of stock and owed by the platform. Each is then dated back to its day.
+ */
+async function platformSales(): Promise<void> {
+  const { finaliseBill } = await import("../src/server/services/pos");
+  const till = { id: sales.id!, name: sales.name, email: sales.email, roles: sales.roles, permissions: ["pos" as const], mfa: "ok" as const, mfaUntil: null, sessionId: "" };
+  // Days ago, platform, its order number, parcel charge. In date order, so that bill numbers follow.
+  const cases = [
+    [6, "swiggy", "184302775519246", 2000],
+    [4, "zomato", "6120458731", 3000],
+    [3, "swiggy", "184517309862004", 0],
+    [1, "swiggy", "184633920477815", 2000],
+    [1, "zomato", "6131907264", 2500],
+    [0, "swiggy", "184702118350967", 2000],
+  ] as const;
+  for (const [ago, platform, orderId, parcelPaise] of cases) {
+    const lines = Array.from({ length: int(1, 2) }, () => ({ ...makeLine(false, false), boxes: int(1, 2) }));
+    // Prices on the platforms are above the shop's, in whole rupees.
+    const amountPaise = Math.round((itemsTotal(priceLines(lines, active)) * 1.25) / 100) * 100 + parcelPaise;
+    const billId = uuid();
+    await finaliseBill(posFinaliseSchema.parse({ billId, lines, payments: [], buyer: { type: "cash" }, platform: { platform, orderId, parcelPaise, amountPaise }, totalPaise: amountPaise, allowShort: true }), till);
+    if (!ago) continue;
+    const day = addDays(today, -ago);
+    const when = past(day, int(11, 20));
+    await db().update(orders).set({ requiredDate: day, createdAt: when, updatedAt: when, handoverAt: when }).where(eq(orders.id, billId));
+    await db().update(invoices).set({ createdAt: when }).where(eq(invoices.orderId, billId));
+    await db().update(payments).set({ createdAt: when }).where(eq(payments.orderId, billId));
+    await db().update(orderEvents).set({ createdAt: when }).where(eq(orderEvents.orderId, billId));
+    await db().update(stockMoves).set({ at: when }).where(and(eq(stockMoves.refType, "order"), eq(stockMoves.refId, billId)));
+    await db().update(auditLog).set({ createdAt: when }).where(eq(auditLog.recordId, billId));
+  }
+}
+// Through the services, which write rows without the dummy mark: the demo database only.
+if (!DUMMY) await platformSales();
+
+/**
+ * The books: they start on 1 April with cash, bank and a little owed each way. Since then rent, salaries and internet
+ * repeat, the other bills are entered as they come, cash goes to the bank, GST is paid month by month and each platform
+ * has sent a payout. All of it goes through the everyday actions the screen uses, so no line of it is typed by hand.
+ */
+async function openTheBooks(): Promise<void> {
+  const { booksSchema, entrySchema, repeatSchema, taxTotal } = await import("@hetal/core");
+  const { repeatExpenses, suppliers, vouchers } = await import("../src/server/db/schema");
+  const [{ already } = { already: 0 }] = await db().select({ already: count() }).from(vouchers);
+  if (already) return;
+  const { readChart, saveBooks, saveOpenings } = await import("../src/server/services/accounts");
+  const { bookRepeats, enter, gstFor, quickBooks, saveRepeat } = await import("../src/server/services/accountsEntries");
+  const by = { name: admin.name, id: admin.id! };
+  await saveBooks(booksSchema.parse({ startsOn: yearStart, methodLedgers: {} }), by);
+
+  const chart = await readChart();
+  const ledger = (code: string) => ({ kind: "ledger" as const, id: chart.system(code).id });
+  const cashId = ledger("cash").id;
+  const bankId = ledger("bank").id;
+  const paise = (rupees: number) => rupees * 100;
+  const [regular] = await db().select({ id: customers.id }).from(customers).limit(1);
+  const [firm] = await db().select({ id: suppliers.id }).from(suppliers).limit(1);
+  const openings = [
+    { ...ledger("cash"), amountPaise: paise(25_000) },
+    { ...ledger("bank"), amountPaise: paise(400_000) },
+    ...(regular ? [{ kind: "customer" as const, id: regular.id, amountPaise: paise(1_500) }] : []),
+    ...(firm ? [{ kind: "supplier" as const, id: firm.id, amountPaise: -paise(5_000) }] : []),
+  ];
+  // The capital is whatever makes the two sides agree.
+  await saveOpenings({ openings: [...openings, { ...ledger("capital"), amountPaise: -openings.reduce((sum, o) => sum + o.amountPaise, 0) }] }, by);
+
+  const say = (entry: EntryInput) => enter(entrySchema.parse(entry), by);
+  const months: string[] = [];
+  for (let month = yearStart.slice(0, 7); month <= today.slice(0, 7); month = addDays(`${month}-28`, 7).slice(0, 7)) months.push(month);
+  const on = (month: string, day: number) => `${month}-${String(day).padStart(2, "0")}`;
+
+  // What repeats is set up once. Dated back to April, each month since is booked as the scheduled job books it.
+  for (const [head, rupees, day, narration] of [
+    ["Rent", 35_000, 5, "Shop rent"],
+    ["Salaries and wages", 62_000, 7, "Staff salaries"],
+    ["Internet", 1_500, 10, "Broadband"],
+  ] as const) {
+    const { id } = await saveRepeat(null, repeatSchema.parse({ head, amountPaise: paise(rupees), paidFrom: bankId, day, note: narration }), by);
+    await db().update(repeatExpenses).set({ nextDate: on(months[0]!, day) }).where(eq(repeatExpenses.id, id));
+  }
+  await bookRepeats();
+
+  for (const [index, month] of months.entries()) {
+    if (on(month, 12) <= today) await say({ entry: "expense", head: "Electricity", amountPaise: paise(8_400 + (index % 3) * 350), paidFrom: bankId, date: on(month, 12), note: "Electricity bill" });
+    if (on(month, 18) <= today) await say({ entry: "expense", head: "Gas and fuel", amountPaise: paise(3_200), paidFrom: cashId, date: on(month, 18), note: "Gas cylinders" });
+    // A head that is new makes its own account.
+    if (on(month, 22) <= today) await say({ entry: "expense", head: "Shop cleaning", amountPaise: paise(900), paidFrom: cashId, date: on(month, 22) });
+    if (on(month, 25) <= today) await say({ entry: "deposit", amountPaise: paise(10_000), date: on(month, 25) });
+  }
+
+  const ago = (days: number) => (addDays(today, -days) < yearStart ? yearStart : addDays(today, -days));
+  await say({ entry: "expense", head: "Shop furniture", kept: true, amountPaise: paise(18_500), paidFrom: bankId, date: ago(40), note: "Display counter" });
+  await say({ entry: "money", move: "owner_out", amountPaise: paise(15_000), account: bankId, date: ago(12) });
+  await say({ entry: "money", move: "advance_out", head: "Staff advance", amountPaise: paise(2_000), account: cashId, date: ago(6) });
+
+  // GST is paid on the 20th of the month after. Last month's is left waiting on the everyday screen.
+  for (const period of months.slice(0, -2)) {
+    const due = await gstFor(period);
+    if (due.paid || !taxTotal(due.owed)) continue;
+    await say({ entry: "gst", period, date: on(addDays(`${period}-28`, 7).slice(0, 7), 20), from: bankId, paidPaise: due.cashPaise });
+  }
+
+  // Each platform has paid out most of what it owed, less the tax it deducted.
+  for (const { platform, owedPaise } of (await quickBooks()).platforms) {
+    const settled = Math.round((owedPaise * 0.7) / 100) * 100;
+    const tdsPaise = Math.round(settled / 10_000) * 100;
+    if (settled > 0) await say({ entry: "payout", platform, date: today, into: bankId, receivedPaise: settled - tdsPaise, tdsPaise });
+  }
+}
+if (!DUMMY) await openTheBooks();
+
 console.log(DUMMY ? "> Dummy data added. `yarn dummy:remove` takes it out. Rows now:" : "> Sample data added. Rows in the demo database:");
-for (const [name, table] of Object.entries({ users, customers, offers, orders, order_events: orderEvents, payments, invoices, payment_promises: paymentPromises, audit_log: auditLog, products, box_types: boxTypes })) {
+for (const [name, table] of Object.entries({ users, customers, offers, orders, order_events: orderEvents, payments, invoices, payment_promises: paymentPromises, audit_log: auditLog, products, box_types: boxTypes, materials, purchases, supplier_payments: supplierPayments, sales_returns: salesReturns, purchase_returns: purchaseReturns })) {
   const [row] = await db().select({ n: count() }).from(table as PgTable);
   console.log(`    ${name.padEnd(18)}${row!.n}`);
 }

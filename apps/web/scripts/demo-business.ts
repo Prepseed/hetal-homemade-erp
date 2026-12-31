@@ -204,11 +204,11 @@ await section("Customer", async () => {
   const [found] = await api.get<Customer[]>("/api/customers", { search: phone });
   check("found by mobile", Boolean(found));
   await refused("a mobile needs exactly 10 digits", () => api.patch(`/api/customers/${found!.id}`, { name: found!.name, address: "", notes: "", phone: "98250123" }), /422/);
-  await api.patch(`/api/customers/${found!.id}`, { name: found!.name, address: found!.address, notes: "Likes less sugar", email: "check@example.com", altPhone: "9825012346", birthday: "1990-05-04", anniversary: "", gstin: "" });
+  await api.patch(`/api/customers/${found!.id}`, { name: found!.name, address: found!.address, notes: "Likes less sugar", email: "check@hetalshomemade.com", altPhone: "9825012346", birthday: "1990-05-04", anniversary: "", gstin: "" });
   const detail = await api.get<CustomerDetail>(`/api/customers/${found!.id}`);
-  check("details saved", detail.customer.email === "check@example.com" && detail.customer.birthday === "1990-05-04" && detail.customer.phone === phone, detail.customer);
+  check("details saved", detail.customer.email === "check@hetalshomemade.com" && detail.customer.birthday === "1990-05-04" && detail.customer.phone === phone, detail.customer);
   check("orders, favourites, payments and totals shown", detail.orders.length > 0 && detail.favourites.length > 0 && detail.payments.length > 0 && detail.totals.valuePaise > 0, detail.totals);
-  check("changes are in the customer's history", detail.history.some((h) => h.changes.some((c) => c.to === "check@example.com")), detail.history.length);
+  check("changes are in the customer's history", detail.history.some((h) => h.changes.some((c) => c.to === "check@hetalshomemade.com")), detail.history.length);
 });
 
 await section("Item page, audit trail, reports and Excel", async () => {
@@ -226,7 +226,7 @@ await section("Item page, audit trail, reports and Excel", async () => {
   check("money received today", received.receivedPaise > 0, received.receivedPaise);
   const report = await api.get<MoneyReport>("/api/reports/money", { from: today, to: later });
   check("income report adds up", report.income.receivedPaise === report.income.byMethod.reduce((sum, m) => sum + m.amountPaise, 0) && report.income.receivedPaise > 0);
-  check("sales: gross - offers - discounts + delivery = net", report.sales.grossPaise - report.sales.offerDiscountPaise - report.sales.manualDiscountPaise + report.sales.deliveryFeePaise === report.sales.netPaise, report.sales);
+  check("sales: gross - offers - discounts + delivery = net", report.sales.grossPaise - report.sales.offerDiscountPaise - report.sales.ownPriceDiscountPaise - report.sales.manualDiscountPaise + report.sales.deliveryFeePaise === report.sales.netPaise, report.sales);
   check("dues listed", report.dues.totalPaise > 0 && report.dues.rows.length > 0);
   const period = { from: today, to: later };
   const books: [string, Record<string, string>][] = [
@@ -240,7 +240,7 @@ await section("Item page, audit trail, reports and Excel", async () => {
 });
 
 await section("Who may see what", async () => {
-  const email = `rider-${phone}@example.com`;
+  const email = `rider-${phone}@hetalshomemade.com`;
   const password = "check-rider-pass";
   await api.post("/api/users", { name: "Check Rider", email, phone: "9825012347", roles: ["delivery"], isActive: true, password });
   const rider = client();

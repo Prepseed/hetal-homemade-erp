@@ -1,5 +1,5 @@
 /**
- * `yarn mfa:reset someone@example.com`: for an administrator who has lost both their phone and their recovery codes.
+ * `yarn mfa:reset someone@hetalshomemade.com`: for an administrator who has lost both their phone and their recovery codes.
  * Their authenticator is removed and they set a new one up at the next request.
  */
 import "dotenv/config";
@@ -10,7 +10,7 @@ import { audit } from "../src/server/services/audit";
 
 const email = process.argv[2]?.trim().toLowerCase();
 if (!email) {
-  console.error("Which account? yarn mfa:reset someone@example.com");
+  console.error("Which account? yarn mfa:reset someone@hetalshomemade.com");
   process.exit(1);
 }
 

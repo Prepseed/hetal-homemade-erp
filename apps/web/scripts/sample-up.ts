@@ -149,7 +149,7 @@ if (stopping) {
   Demo app    http://127.0.0.1:${DEMO_PORT}
   E-mail      ${DEMO_LOGIN.email}
   Password    ${DEMO_LOGIN.password}
-  Also        manager@ sales@ billing@ delivery1@ delivery2@example.com (same password)
+  Also        manager@ sales@ billing@ delivery1@ delivery2@hetalshomemade.com (same password)
   An administrator is asked to set up an authenticator app at first sign-in.
   Ctrl+C stops it. Everything in it is invented.
 `);

@@ -312,7 +312,10 @@ for (const policy of ["shipping-policy", "refund-policy", "privacy-policy", "ter
 const pages = [];
 for (const url of [...urls].sort()) {
   const html = await get(url);
-  const body = readable(/<main[^>]*>([\s\S]*?)<\/main>/i.exec(html)?.[1] ?? "").slice(0, 20_000);
+  // The website still shows older and mistyped addresses in places: the shop uses the one.
+  const body = readable(/<main[^>]*>([\s\S]*?)<\/main>/i.exec(html)?.[1] ?? "")
+    .replace(/connect@hetashomemade\.com|hetals?homemade@gmail\.com/gi, "connect@hetalshomemade.com")
+    .slice(0, 20_000);
   // Pages made only of pictures have nothing to read.
   if (body.length < 100) continue;
   const slug = url.split("/").pop()!;

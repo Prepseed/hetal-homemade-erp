@@ -61,13 +61,14 @@ async function refused(label: string, run: () => Promise<unknown>, expected: Reg
 
 type Cells = Record<string, ExcelJS.CellValue>;
 
-/** The table whose first header is `first`: its rows up to the blank line, then the totals rows by label. */
+/** The table with a column headed `first`: its rows up to the blank line, then the totals rows by label. */
 function table(book: ExcelJS.Workbook, sheet: string, first: string) {
   const ws = book.getWorksheet(sheet);
   if (!ws) throw new Error(`no sheet ${sheet}`);
   let header = 0;
   ws.eachRow((row, n) => {
-    if (!header && row.getCell(1).value === first) header = n;
+    // Any column: some sheets put the item's code ahead of its name.
+    if (!header && Array.isArray(row.values) && row.values.includes(first)) header = n;
   });
   if (!header) throw new Error(`no "${first}" header on ${sheet}`);
   const headers: string[] = [];
@@ -126,7 +127,8 @@ function consistent(r: ReportSummary): void {
   same("  byStatus confirmed", r.byStatus.find((s) => s.key === "confirmed")?.orders, t.orders);
   same("  byStatus cancelled", r.byStatus.find((s) => s.key === "cancelled")?.orders, t.cancelledOrders);
   same("  payment methods add up to collected", sum(r.byPaymentMethod, (p) => p.amountPaise), t.collectedPaise);
-  check("  outstanding covers value less collected", t.outstandingPaise >= t.valuePaise - t.collectedPaise);
+  // A credit note takes money off what is due without any being collected.
+  check("  outstanding covers value less returns and collected", t.outstandingPaise >= t.valuePaise - t.returnedPaise - t.collectedPaise);
   same("  pack sizes add up to boxes", sum(r.packSizes, (p) => p.boxes), t.boxes);
   same("  plain boxes by category = 250 + 500 + 1000", sum(r.byCategory, (c) => c.boxes), sum(r.packSizes.filter((p) => p.key !== "mixed" && p.key !== "special"), (p) => p.boxes));
   same("  weekdays orders", sum(r.weekdays, (w) => w.orders), t.orders);
@@ -280,7 +282,7 @@ same("  special boxes block", table(production.book, "Production", "Special box"
 console.log("\nMoney report and dashboard");
 const money = await api.get<MoneyReport>("/api/reports/money", one);
 const charged = money.sales;
-same("  list value - discounts + delivery = net", charged.grossPaise - charged.offerDiscountPaise - charged.manualDiscountPaise + charged.deliveryFeePaise, charged.netPaise);
+same("  list value - discounts + delivery = net", charged.grossPaise - charged.offerDiscountPaise - charged.ownPriceDiscountPaise - charged.manualDiscountPaise + charged.deliveryFeePaise, charged.netPaise);
 same("  net is the report's sales value", charged.netPaise, after.totals.valuePaise);
 check("  the one-off discount is counted", charged.manualDiscountPaise >= order.discountPaise && order.discountPaise === 5_000);
 same("  items add up to the sales without delivery", sum(money.items, (i) => i.valuePaise), charged.netPaise - charged.deliveryFeePaise);
@@ -324,7 +326,10 @@ const kept = table((await download("payments", one)).book, "Payments", "Received
 check("money on a cancelled order is still listed", rupees(kept.totals["Total received"]?.Amount) - rupees(kept.totals["Total (confirmed)"]?.Amount) >= 30_000);
 
 console.log("\nEvery kind, a year and an empty month");
-const headers: Record<ExportKind, [string, string]> = {
+// The books of account are checked by demo-accounts.ts.
+const BOOKS = ["daybook", "statement", "trialbalance", "profitloss", "balancesheet", "partydues"] as const;
+type Reported = Exclude<ExportKind, (typeof BOOKS)[number]>;
+const headers: Record<Reported, [string, string]> = {
   sales: ["Daily", "Date"],
   orders: ["Orders", "Order no"],
   items: ["Items", "Order no"],
@@ -340,12 +345,18 @@ const headers: Record<ExportKind, [string, string]> = {
   stock: ["Movement", "Item"],
   batches: ["Batches", "Batch"],
   gst: ["Sales by HSN", "Sales"],
+  advance: ["Advance and pending", "Delivery date"],
+  packs: ["Items", "Item"],
+  creditnotes: ["Credit notes", "Note"],
+  debitnotes: ["Debit notes", "Note"],
+  monthly: ["Months", "Month"],
+  platforms: ["Platform sales", "Date"],
 };
 for (const [label, range, day] of [
   ["year", wide, addDays(today, 1)],
   ["empty", { from: "2001-01-01", to: "2001-01-31" }, "2001-01-01"],
 ] as const) {
-  for (const kind of EXPORT_KINDS) {
+  for (const kind of EXPORT_KINDS.filter((k): k is Reported => !(BOOKS as readonly string[]).includes(k))) {
     const { file, book } = await download(kind, kind === "production" ? { date: day } : kind === "customers" || kind === "dues" ? {} : range);
     const read = table(book, ...headers[kind]);
     check(`${label} ${kind}: ${file.rows} rows`, read.rows.length === file.rows && strayFormulas(book).length === 0, `${read.rows.length} read`);
@@ -365,7 +376,7 @@ await refused("signed out", () => client().get("/api/reports", wide), /401/);
 console.log("\nA sales person has no reports");
 const account = {
   name: "Demo Sales (reports check)",
-  email: `demo-reports-${crypto.randomBytes(4).toString("hex")}@example.com`,
+  email: `demo-reports-${crypto.randomBytes(4).toString("hex")}@hetalshomemade.com`,
   phone: "",
   roles: ["sales"],
   isActive: true,

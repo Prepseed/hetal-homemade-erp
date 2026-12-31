@@ -1,7 +1,7 @@
 /**
  * Creates one administrator (full access). The details are given for this one run and stored nowhere else:
  *
- *   ADMIN_NAME="Full Name" ADMIN_EMAIL=you@example.com ADMIN_PHONE=9XXXXXXXXX ADMIN_PASSWORD='…' yarn admin:create
+ *   ADMIN_NAME="Full Name" ADMIN_EMAIL=you@hetalshomemade.com ADMIN_PHONE=9XXXXXXXXX ADMIN_PASSWORD='…' yarn admin:create
  *
  * In PowerShell set each with $env:ADMIN_NAME = "…" first. An account that already exists is left untouched.
  */

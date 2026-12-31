@@ -12,7 +12,7 @@ export const DEMO_DB = { port: 5441, user: "hetal", password: "hetal-demo", name
 export const DEMO_DATABASE_URL = `postgres://${DEMO_DB.user}:${DEMO_DB.password}@127.0.0.1:${DEMO_DB.port}/${DEMO_DB.name}`;
 export const DEMO_PORT = 3100;
 /** Every demo account signs in with this password. */
-export const DEMO_LOGIN = { email: "demo@example.com", password: "Demo@12345" };
+export const DEMO_LOGIN = { email: "demo@hetalshomemade.com", password: "Demo@12345" };
 
 /** Throws unless the address is a demo database on this machine. The address is not repeated: it may hold a password. */
 export function assertDemoDatabase(address: string): void {
@@ -59,11 +59,11 @@ export function demoEnv(databaseUrl: string = DEMO_DATABASE_URL): Record<string,
     INTERAKT_WEBHOOK_SECRET: "",
     // Codes are printed in the terminal, never texted.
     SMS_TRANSPORT: "log",
-    PHONE_SMS_AUTHKEY: "",
-    PHONE_SMS_TEMPLATE_ID: "",
-    PHONE_SMS_SENDER: "",
-    PHONE_SMS_FLOW_URL: "",
-    PHONE_SMS_OTP_VAR: "",
+    MSG91_AUTH_KEY: "",
+    MSG91_OTP_SENDING_TEMPLATE: "",
+    MSG91_CLIENT_NAME: "",
+    MSG91_VAR_CLIENT: "",
+    MSG91_VAR_OTP: "",
     NEXT_DIST_DIR: ".next",
     NEXT_TELEMETRY_DISABLED: "1",
   };

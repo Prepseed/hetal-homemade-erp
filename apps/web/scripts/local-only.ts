@@ -3,6 +3,7 @@
  * not enough for DATABASE_URL to be local: the server being signed in to must be using that same database.
  */
 import "dotenv/config";
+import type { ApprovalAsked } from "@hetal/core";
 import type { ApiClient } from "@hetal/core/client";
 import { eq } from "drizzle-orm";
 import { codeAt, stepAt } from "../src/server/auth/totp";
@@ -22,12 +23,22 @@ export async function signInToLocal(api: ApiClient): Promise<{ email: string; pa
     throw new Error("The server is using a different database from DATABASE_URL: no test orders were booked");
   }
   // An administrator's second step, done the way the app does it. This local account's secret is read back from its row.
+  let secret = here.mfaSecret;
+  // Scripts run one after another, inside the same half minute.
+  const unused = () => db().update(users).set({ mfaLastStep: null }).where(eq(users.id, user.id));
   if (user.mfa !== "ok") {
-    const secret = user.mfa === "setup" ? (await api.mfaSetup()).secret : here.mfaSecret!;
-    // Scripts run one after another, inside the same half minute.
-    await db().update(users).set({ mfaLastStep: null }).where(eq(users.id, user.id));
+    secret = user.mfa === "setup" ? (await api.mfaSetup()).secret : here.mfaSecret!;
+    await unused();
     await api.verifyMfa(codeAt(secret, stepAt()));
   }
   await closeDb();
+  // What the checks price, discount or give away by hand, this administrator approves with their own code.
+  api.onApprovalNeeded(async ({ challenge }) => {
+    await unused();
+    await closeDb();
+    const { id } = await api.post<ApprovalAsked>("/api/approvals", { challenge, approverId: user.id, method: "app" });
+    await api.post("/api/approvals/verify", { id, code: codeAt(secret!, stepAt()) });
+    return id;
+  });
   return { email, password };
 }
