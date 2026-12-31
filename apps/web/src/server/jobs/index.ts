@@ -4,6 +4,7 @@
  */
 import { TIME_ZONE } from "@hetal/core";
 import cron from "node-cron";
+import { bookRepeats } from "../services/accountsEntries";
 import { housekeeping } from "./housekeeping";
 import { approvalReminder, eveningCheck, morningBriefing, paymentReminder } from "./reminders";
 
@@ -12,6 +13,8 @@ export const JOBS: { name: string; schedule: string; run: () => Promise<void> }[
   { name: "approval-reminder", schedule: "*/30 9-20 * * *", run: approvalReminder },
   { name: "evening-check", schedule: "0 17 * * *", run: eveningCheck },
   { name: "payment-reminder", schedule: "*/15 9-20 * * *", run: () => paymentReminder() },
+  // Every hour, so one missed while the server was down is booked soon after it is back.
+  { name: "repeating-expenses", schedule: "5 * * * *", run: async () => void (await bookRepeats()) },
   { name: "housekeeping", schedule: "15 3 * * *", run: () => housekeeping() },
 ];
 
