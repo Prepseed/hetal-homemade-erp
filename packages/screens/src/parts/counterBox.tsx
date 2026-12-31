@@ -36,7 +36,7 @@ export function BoxDialog({
 
   const sweets = catalogue.products
     .filter((p) => isSweet(p) && (!box?.allowedCategory || kind !== "special" || p.category === box.allowedCategory) && (kind !== "mixed" || (line.packGrams !== null && priceForPack(p, line.packGrams) !== null)))
-    .map((p) => ({ value: p.id, label: p.name, hint: kind === "mixed" && line.packGrams ? formatMoney(priceForPack(p, line.packGrams)) : undefined }));
+    .map((p) => ({ value: p.id, label: p.name, code: p.code, hint: kind === "mixed" && line.packGrams ? formatMoney(priceForPack(p, line.packGrams)) : undefined }));
 
   // The rule for how many boxes may be mixed in 250 g is the whole bill's: it is checked there.
   const issue = validateLines([line], catalogue, { mixed250MoreThanBoxes: 0 })[0]?.message;

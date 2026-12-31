@@ -15,6 +15,10 @@ export interface CounterBill {
   customer: PosCustomer | null;
   lines: OrderLine[];
   notes: string;
+  /** The coupon code typed for this bill. */
+  coupon?: string;
+  /** Why something on it is given free. */
+  complimentaryReason?: string;
 }
 
 export const blankBill = (): CounterBill => ({ billId: crypto.randomUUID(), revision: null, customer: null, lines: [], notes: "" });
@@ -44,9 +48,9 @@ export function useCounterBill(userId: string) {
 
 export const counterLine = (patch: Partial<OrderLine> & Pick<OrderLine, "kind">): OrderLine => ({ ...emptyLine(patch.kind), packGrams: null, id: newLineId(), ...patch });
 
-/** The same thing asked for again adds to its line, unless either line carries a note of its own. */
+/** The same thing asked for again adds to its line, unless either line carries a note, or a price of its own. */
 export function addLine(lines: OrderLine[], line: OrderLine): { lines: OrderLine[]; id: string } {
-  const plain = (l: OrderLine) => !l.note && !l.sticker && !l.sleeve && !l.separateBag;
+  const plain = (l: OrderLine) => !l.note && !l.sticker && !l.sleeve && !l.separateBag && !l.complimentary && !l.ownPricePaise;
   const same = plain(line) ? lines.find((l) => plain(l) && compositionKey(l) === compositionKey(line)) : undefined;
   if (!same) return { lines: [...lines, line], id: line.id };
   return { lines: lines.map((l) => (l === same ? { ...l, boxes: l.boxes + line.boxes } : l)), id: same.id };
