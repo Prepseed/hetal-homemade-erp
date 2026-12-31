@@ -1,7 +1,8 @@
 /** Request bodies. The server validates with these; the apps derive their types from them. */
 import { z } from "zod";
+import { approvalIdField } from "./approvals";
 import { invoiceBuyerSchema } from "./billing";
-import { CATEGORIES, CHECK_ITEMS, DELIVERY_STATUSES, FULFILMENTS, OFFER_KINDS, OFFER_SCOPES, ORDER_SOURCES, PAYMENT_CHANNELS, PAYMENT_METHODS, PACK_SIZES, ROLES, type CheckKey } from "./constants";
+import { CATEGORIES, CHECK_ITEMS, DELIVERY_STATUSES, FULFILMENTS, OFFER_KINDS, OFFER_SCOPES, STAFF_ORDER_SOURCES, PAYMENT_CHANNELS, SHOP_PAYMENT_METHODS, PACK_SIZES, ROLES, type CheckKey, type Platform } from "./constants";
 import { normalisePhone } from "./format";
 import { GSTIN_PATTERN } from "./gst";
 import { inkSchema } from "./ink";
@@ -28,6 +29,10 @@ export const lineSchema = z.object({
   separateBag: z.boolean().default(false),
   sticker: text(200),
   note: text(500),
+  /** Given free: stock goes out, nothing is charged and it is not a sale. Set by someone who bills, with a reason. */
+  complimentary: z.boolean().optional(),
+  /** The staff's own price for one box or unit of this line, GST included, in place of the shop's. Free goes through `complimentary`. */
+  ownPricePaise: z.number().int().min(1).max(100_000_000).nullable().optional(),
 });
 
 const orderFields = {
@@ -52,24 +57,72 @@ const discountFields = {
 const needsReason = (v: { discountPaise?: number; discountReason?: string }) => !v.discountPaise || (v.discountReason ?? "").length >= 3;
 const reasonIssue = { message: "Say why the discount is given", path: ["discountReason"] };
 
+/** An offer's coupon code as staff type it. Empty: none. */
+export const couponSchema = z.string().trim().toUpperCase().max(16, "At most 16 characters").regex(/^[A-Z0-9-]*$/, "Letters, numbers and - only").default("");
+
+/** Staff only, like the discount: why something is free, and the coupon typed. */
+export const freeFields = { complimentaryReason: text(200), coupon: couponSchema };
+export const needsFreeReason = (v: { lines: readonly { complimentary?: boolean }[]; complimentaryReason?: string }) =>
+  !v.lines.some((l) => l.complimentary) || (v.complimentaryReason ?? "").length >= 3;
+export const freeReasonIssue = { message: "Say why it is given free", path: ["complimentaryReason"] };
+
 /**
  * Who the order is to be billed to, when that is a business. Null: whoever the order is for. Staff only, like the
  * discount. Left out of an amendment, what the order already says is kept.
  */
 const billing = invoiceBuyerSchema.nullable().optional();
 
+/** An item's short code, as staff type it to find the item. Empty: it has none. */
+export const codeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .max(16, "At most 16 characters")
+  .regex(/^[A-Z0-9./-]*$/, "Letters, numbers, dot, slash and - only");
+
+/** For the shop's own records, never on the public form: who takes the delivery, the buyer's purchase order and when payment is expected. */
+export const orderExtrasSchema = z.object({
+  contactName: text(80),
+  contactPhone: z.union([z.literal(""), phoneSchema], { error: "Enter a 10-digit mobile number" }).default(""),
+  poNumber: text(40),
+  poDate: z.union([z.literal(""), isoDate]).default(""),
+  paymentDueDate: z.union([z.literal(""), isoDate]).default(""),
+});
+export type OrderExtras = z.infer<typeof orderExtrasSchema>;
+
+/** A counter bill sold through a delivery platform, as it was on the day. */
+export interface PlatformSale {
+  platform: Platform;
+  /** The platform's own order number. */
+  orderId: string;
+  parcelPaise: number;
+  commissionPct: number;
+  commissionPaise: number;
+}
+/** What an order's row keeps: the staff's own fields, and what billing adds. */
+export type StoredOrderExtras = OrderExtras & {
+  platform?: PlatformSale;
+  complimentaryReason?: string;
+  /** The delivery charge not taken because the whole order is free. */
+  complimentaryDeliveryPaise?: number;
+};
+export const NO_ORDER_EXTRAS: OrderExtras = { contactName: "", contactPhone: "", poNumber: "", poDate: "", paymentDueDate: "" };
+
 export const orderCreateSchema = z
   .object({
-    source: z.enum(ORDER_SOURCES),
+    source: z.enum(STAFF_ORDER_SOURCES),
     ...orderFields,
     ...discountFields,
+    ...freeFields,
     billing,
+    extras: orderExtrasSchema.optional(),
     /** Pages written by hand for this order, and the saved page it was typed up from. */
     written: inkSchema.optional(),
     writtenRef: z.string().max(200).optional(),
   })
   .refine(needsAddress, addressIssue)
-  .refine(needsReason, reasonIssue);
+  .refine(needsReason, reasonIssue)
+  .refine(needsFreeReason, freeReasonIssue);
 
 export const orderAmendSchema = z
   .object({
@@ -78,11 +131,17 @@ export const orderAmendSchema = z
     revision: z.number().int().min(1),
     /** Required once the order is confirmed. */
     changeNote: z.string().trim().max(500).default(""),
+    /** An administrator's approval, when a confirmed order gets a price, discount or free item typed by hand. */
+    approvalId: approvalIdField,
     ...discountFields,
+    ...freeFields,
     billing,
+    /** Left out, what the order already says is kept. */
+    extras: orderExtrasSchema.optional(),
   })
   .refine(needsAddress, addressIssue)
-  .refine(needsReason, reasonIssue);
+  .refine(needsReason, reasonIssue)
+  .refine(needsFreeReason, freeReasonIssue);
 
 /** The public WhatsApp form: the channel and phone come from the link, never from the customer's browser. */
 export const publicOrderSchema = z.object(orderFields).omit({ phone: true }).extend({ phone: phoneSchema }).refine(needsAddress, addressIssue);
@@ -95,16 +154,20 @@ export const orderActionSchema = z.discriminatedUnion("action", [
     reviewedWithCustomer: z.literal(true, "Review the order with the customer first"),
     availabilityVerified: z.literal(true, "Verify availability first"),
     deliveryFeasible: z.boolean().default(false),
+    approvalId: approvalIdField,
   }),
   z.object({ action: z.literal("hold"), reason: z.string().trim().min(3, "Say what is unclear").max(500) }),
   z.object({ action: z.literal("release"), resolution: z.string().trim().min(3, "Say how it was resolved").max(500) }),
-  z.object({ action: z.literal("cancel"), reason: z.string().trim().min(3, "Give a reason").max(500) }),
+  /** `refundMethod`: money already received is given back with the cancellation (those who bill). */
+  z.object({ action: z.literal("cancel"), reason: z.string().trim().min(3, "Give a reason").max(500), refundMethod: z.enum(SHOP_PAYMENT_METHODS).optional() }),
+  /** Money still held on a cancelled order, given back. */
+  z.object({ action: z.literal("refund"), method: z.enum(SHOP_PAYMENT_METHODS), amountPaise: z.number().int().positive("Enter the amount"), reference: text(80) }),
   z.object({ action: z.literal("approve"), as: z.enum(["production", "management"]) }),
   z.object({ action: z.literal("pack"), packed: z.boolean() }),
   z.object({ action: z.literal("check"), checklist, notes: z.string().trim().max(500).default("") }),
   z.object({
     action: z.literal("payment"),
-    method: z.enum(PAYMENT_METHODS),
+    method: z.enum(SHOP_PAYMENT_METHODS),
     amountPaise: z.number().int().positive("Enter the amount"),
     reference: text(80),
     channel: z.enum(PAYMENT_CHANNELS).default("store"),
@@ -123,7 +186,7 @@ export const orderActionSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("delivered"),
     /** Money taken at the door, or null for none. */
-    collected: z.object({ method: z.enum(PAYMENT_METHODS), amountPaise: z.number().int().positive("Enter the amount"), reference: text(80) }).nullable().default(null),
+    collected: z.object({ method: z.enum(SHOP_PAYMENT_METHODS), amountPaise: z.number().int().positive("Enter the amount"), reference: text(80) }).nullable().default(null),
     note: text(300),
   }),
   z.object({ action: z.literal("delivery_failed"), reason: z.string().trim().min(3, "Say what happened").max(300) }),
@@ -137,8 +200,17 @@ export const orderActionSchema = z.discriminatedUnion("action", [
     fromProductId: uuid,
     toProductId: uuid,
     approvedBy: z.string().trim().min(2, "Who approved the substitution?").max(120),
+    approvalId: approvalIdField,
   }),
   z.object({ action: z.literal("printed") }),
+  /** Delivery contact, purchase order and payment date, at any stage: nothing is re-packed or re-billed. */
+  z.object({ action: z.literal("details"), extras: orderExtrasSchema }),
+  /** Own prices typed at billing: each line named gets the price given, or goes back to the shop's (null). */
+  z.object({
+    action: z.literal("price"),
+    prices: z.array(z.object({ lineId: z.string().min(1).max(64), ownPricePaise: z.number().int().min(1, "Enter the price").max(100_000_000).nullable() })).min(1).max(60),
+    approvalId: approvalIdField,
+  }),
 ]);
 export type OrderAction = z.input<typeof orderActionSchema>;
 
@@ -178,6 +250,7 @@ export const productSchema = z.object({
   gstRate: z.number().min(0).max(40).nullable().optional(),
   hsn: z.string().trim().max(10).optional(),
   minStockQty: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  code: codeSchema.optional(),
 });
 
 /** A picture of an item: the browser sends it straight to storage, so these limits are also written into the upload's policy. */
@@ -261,6 +334,11 @@ export const settingsSchema = z.object({
   defaultHsn: z.string().trim().max(10).optional(),
   invoiceTerms: z.string().trim().max(600).optional(),
   stockCostIncludesTax: z.boolean().optional(),
+  /** What each delivery platform keeps of a sale, in per cent. */
+  swiggyCommissionPct: z.number().min(0).max(100).optional(),
+  zomatoCommissionPct: z.number().min(0).max(100).optional(),
+  /** Grams: the pack weights offered as quick choices when something is sold by weight. */
+  packSizes: z.array(z.number().int().min(10).max(50_000)).max(20).optional(),
 });
 
 export const replySchema = z.object({
@@ -296,6 +374,8 @@ export const offerSchema = z
     startsOn: isoDate,
     endsOn: isoDate,
     isActive: z.boolean().default(true),
+    /** A coupon code: the offer then goes only on a bill or order the code is typed on. */
+    code: couponSchema,
   })
   .refine((v) => v.kind !== "percent" || v.value <= 90, { message: "At most 90 percent", path: ["value"] })
   .refine((v) => v.startsOn <= v.endsOn, { message: "The end date is before the start date", path: ["endsOn"] })

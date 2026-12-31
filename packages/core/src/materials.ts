@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { MATERIAL_KINDS, STOCK_KINDS, type Category, type MaterialKind, type StockKind, type StockReason } from "./constants";
 import type { AvailabilityRow } from "./erp";
-import { isoDate } from "./schemas";
+import { isoDate, codeSchema } from "./schemas";
 import { UNIT_KINDS, type UnitKind } from "./units";
 
 /* ---------------------------------------------------------------- what is sent */
@@ -26,6 +26,7 @@ export const materialSchema = z.object({
   gstRate: z.number().min(0).max(40),
   notes: z.string().trim().max(500),
   isActive: z.boolean(),
+  code: codeSchema.optional(),
   /** Only when adding: what is already in the shop. */
   opening: z.object({ qty: taken, ratePaise: rate }).nullable().optional(),
 });
@@ -77,6 +78,8 @@ export interface Material {
   id: string;
   ref: string;
   name: string;
+  /** "" when it has none. */
+  code?: string;
   kind: MaterialKind;
   unit: UnitKind;
   minQty: number | null;

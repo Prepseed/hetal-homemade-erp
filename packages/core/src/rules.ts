@@ -183,47 +183,95 @@ export function offerApplies(offer: Offer, line: OrderLine, catalogue: Catalogue
   return ids.length > 0 && ids.every((id) => catalogue.products.find((p) => p.id === id)?.category === offer.category);
 }
 
-/** Offers never stack: the one that takes the most off counts. */
-export function bestOffer(line: OrderLine, listPaise: number, catalogue: Catalogue): Offer | null {
+/** Offers never stack: the one that takes the most off counts. An offer with a code counts only where that code is typed. */
+export function bestOffer(line: OrderLine, listPaise: number, catalogue: Catalogue, coupon = ""): Offer | null {
   let best: Offer | null = null;
+  let most = 0;
   for (const offer of catalogue.offers ?? []) {
-    if (offerCut(offer, listPaise) > (best ? offerCut(best, listPaise) : 0) && offerApplies(offer, line, catalogue)) best = offer;
+    if (offer.code && offer.code !== coupon) continue;
+    const cut = offerCut(offer, listPaise);
+    // Level with an offer that applies by itself, the coupon is the one recorded.
+    const better = cut > most || (cut > 0 && cut === most && Boolean(offer.code) && !best?.code);
+    if (better && offerApplies(offer, line, catalogue)) [best, most] = [offer, cut];
   }
   return best;
 }
 
-export function priceLines(lines: readonly OrderLine[], catalogue: Catalogue, previous: readonly PricedLine[] = []): PricedLine[] {
-  const agreed = new Map(previous.map((l) => [compositionKey(l), l]));
+/** How a line's price was set by hand, "" when it was not. */
+const setByHand = (line: OrderLine) => (line.complimentary ? "free" : line.ownPricePaise ? `own ${line.ownPricePaise}` : "");
+const howPriced = (line: OrderLine) => `${compositionKey(line)}|${setByHand(line)}`;
+
+/**
+ * Prices each line. A line given free costs nothing and one with its own price costs that: no offer or coupon goes on
+ * top, and the list price is kept beside it. `previous` is what was booked before; `coupon` is the code typed.
+ */
+export function priceLines(lines: readonly OrderLine[], catalogue: Catalogue, previous: readonly PricedLine[] = [], coupon = ""): PricedLine[] {
+  // The same goods priced the same way keep what was agreed...
+  const agreed = new Map(previous.map((l) => [howPriced(l), l]));
+  // ...and the list price booked for them holds however they are priced now.
+  const booked = new Map(previous.map((l) => [compositionKey(l), bookedListPrice(l)]));
   return lines.map((line) => {
     // A line may arrive already priced: its figures are worked out again, never taken on trust.
-    const { unitPricePaise: _u, listPricePaise: _l, offerId: _o, offerName: _n, ...bare } = line as PricedLine;
+    const { unitPricePaise: _u, listPricePaise: _l, offerId: _o, offerName: _n, coupon: _c, priceBy: _b, complimentary, ownPricePaise, ...bare } = line as PricedLine;
     const base = { ...bare, ...describeLine(line, catalogue) };
-    const kept = agreed.get(compositionKey(line));
-    if (kept) {
+    const kept = agreed.get(howPriced(line));
+    const list = kept ? bookedListPrice(kept) : (booked.get(compositionKey(line)) ?? unitPrice(line, catalogue));
+    if (complimentary) return { ...base, complimentary: true, listPricePaise: list, unitPricePaise: 0 };
+    if (ownPricePaise) return { ...base, ownPricePaise, listPricePaise: list, unitPricePaise: ownPricePaise };
+    const offer = bestOffer(line, list, catalogue, coupon);
+    // A coupon typed while amending reaches lines already booked, and one taken off leaves them.
+    if (kept && (!kept.coupon || kept.coupon === coupon) && !(offer?.code && list - offerCut(offer, list) < kept.unitPricePaise)) {
       return {
         ...base,
         unitPricePaise: kept.unitPricePaise,
         ...(kept.listPricePaise === undefined ? {} : { listPricePaise: kept.listPricePaise }),
         ...(kept.offerId ? { offerId: kept.offerId, offerName: kept.offerName } : {}),
+        ...(kept.coupon ? { coupon: kept.coupon } : {}),
       };
     }
-    const list = unitPrice(line, catalogue);
-    const offer = bestOffer(line, list, catalogue);
-    return { ...base, listPricePaise: list, unitPricePaise: offer ? list - offerCut(offer, list) : list, ...(offer ? { offerId: offer.id, offerName: offer.name } : {}) };
+    return {
+      ...base,
+      listPricePaise: list,
+      unitPricePaise: offer ? list - offerCut(offer, list) : list,
+      ...(offer ? { offerId: offer.id, offerName: offer.name, ...(offer.code ? { coupon: offer.code } : {}) } : {}),
+    };
+  });
+}
+
+/** Who gave a line free or typed its price: the same name while that stands, else whoever is saving now. */
+export function stampPrices(lines: readonly PricedLine[], before: readonly PricedLine[], by: string): PricedLine[] {
+  const was = new Map(before.map((l) => [l.id, l]));
+  return lines.map((line) => {
+    if (!setByHand(line)) return line;
+    const old = was.get(line.id);
+    return { ...line, priceBy: (old && setByHand(old) === setByHand(line) && old.priceBy) || by };
   });
 }
 
 /** The list price a line was booked at. Lines booked before offers existed carry only what was charged. */
 export const bookedListPrice = (line: PricedLine) => line.listPricePaise ?? line.unitPricePaise;
 
-/** The list price has moved since this line was booked. */
+/** The list price has moved since this line was booked. A line free, or priced by hand, has nothing to chase. */
 export function priceMoved(line: PricedLine, catalogue: Catalogue): boolean {
+  if (setByHand(line)) return false;
   const now = unitPrice(line, catalogue);
   return now > 0 && now !== bookedListPrice(line);
 }
 
 /** What offers took off these lines. */
-export const offerSavings = (lines: readonly PricedLine[]) => lines.reduce((sum, l) => sum + (bookedListPrice(l) - l.unitPricePaise) * l.boxes, 0);
+export const offerSavings = (lines: readonly PricedLine[]) => lines.reduce((sum, l) => sum + (setByHand(l) ? 0 : (bookedListPrice(l) - l.unitPricePaise) * l.boxes), 0);
+
+/** Every line is given free: nothing is charged, delivery included. */
+export const whollyFree = (lines: readonly Pick<OrderLine, "complimentary">[]) => lines.length > 0 && lines.every((l) => l.complimentary);
+
+/** The list value of what is given free. */
+export const freeValue = (lines: readonly PricedLine[]) => lines.reduce((sum, l) => sum + (l.complimentary ? bookedListPrice(l) * l.boxes : 0), 0);
+
+/** Sold at a typed price that is not the list price. (A delivery platform's prices are their own list price.) */
+export const hasOwnPrice = (line: PricedLine) => !line.complimentary && Boolean(line.ownPricePaise) && line.unitPricePaise !== bookedListPrice(line);
+
+/** What own prices took off the list value; below zero when they added to it. */
+export const ownPriceSaving = (lines: readonly PricedLine[]) => lines.reduce((sum, l) => sum + (hasOwnPrice(l) ? (bookedListPrice(l) - l.unitPricePaise) * l.boxes : 0), 0);
 
 export function itemsTotal(lines: readonly Pick<PricedLine, "unitPricePaise" | "boxes">[]): number {
   return lines.reduce((sum, l) => sum + l.unitPricePaise * l.boxes, 0);

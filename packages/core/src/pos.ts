@@ -1,10 +1,12 @@
 /** Counter billing: request bodies, the shapes the API answers with, and the stock warning both sides give. */
 import { z } from "zod";
+import { approvalIdField } from "./approvals";
 import { invoiceBuyerSchema, type InvoiceDoc } from "./billing";
 import type { PortalItem } from "./compliance";
-import { PAYMENT_METHODS, type InvoiceType, type PaymentMethod } from "./constants";
+import { SHOP_PAYMENT_METHODS, type InvoiceType, type PaymentMethod, type Platform } from "./constants";
 import { todayIso } from "./format";
-import { lineSchema, phoneSchema } from "./schemas";
+import { platformSaleSchema } from "./platform";
+import { freeFields, freeReasonIssue, lineSchema, needsFreeReason, phoneSchema } from "./schemas";
 import type { PricedLine } from "./types";
 import { formatQty, type UnitKind } from "./units";
 
@@ -21,6 +23,7 @@ const billFields = {
   customerId: z.uuid().nullable().default(null),
   lines: z.array(lineSchema).min(1, "Add at least one item").max(60),
   notes: z.string().trim().max(500).default(""),
+  ...freeFields,
 };
 
 /** `POST /api/pos/drafts`: keep a bill while the customer decides. */
@@ -34,15 +37,21 @@ export const posFinaliseSchema = z
     discountReason: z.string().trim().max(200).default(""),
     /** What is applied to the bill, not what was handed over: change is the screen's business. */
     payments: z
-      .array(z.object({ method: z.enum(PAYMENT_METHODS), amountPaise: z.number().int().positive("Enter the amount"), reference: z.string().trim().max(80).default("") }))
+      .array(z.object({ method: z.enum(SHOP_PAYMENT_METHODS), amountPaise: z.number().int().positive("Enter the amount"), reference: z.string().trim().max(80).default("") }))
       .max(8),
     buyer: invoiceBuyerSchema,
+    /** Sold through Swiggy or Zomato: billed at the platform's amount, and no money is taken here. Null: the shop's own sale. */
+    platform: platformSaleSchema.nullable().default(null),
     /** The total the cashier saw: a bill whose price has moved since is refused, so the right money is taken. */
     totalPaise: z.number().int().min(0),
     /** The cashier has agreed to sell stock that is set aside for orders, or is not there. */
     allowShort: z.boolean().default(false),
+    /** An administrator's approval, when something on the bill is priced, discounted or given free by hand. */
+    approvalId: approvalIdField,
   })
-  .refine((v) => !v.discountPaise || v.discountReason.length >= 3, { message: "Say why the discount is given", path: ["discountReason"] });
+  .refine((v) => !v.discountPaise || v.discountReason.length >= 3, { message: "Say why the discount is given", path: ["discountReason"] })
+  .refine(needsFreeReason, freeReasonIssue)
+  .refine((v) => !v.platform || (!v.discountPaise && !v.payments.length), { message: "A platform order takes no payment or discount at the counter", path: ["payments"] });
 
 /** `POST /api/pos/bills/{id}/cancel` */
 export const posCancelSchema = z.object({ reason: z.string().trim().min(3, "Say why the bill is cancelled").max(300) });
@@ -80,6 +89,8 @@ export interface PosDraft {
   customer: PosCustomer | null;
   lines: PricedLine[];
   notes: string;
+  /** Why something on it is free. */
+  complimentaryReason?: string;
   totalPaise: number;
   by: string;
   at: string;
@@ -100,10 +111,16 @@ export interface PosBill {
   summary: string;
   totalPaise: number;
   discountPaise: number;
-  /** What was taken. A cancelled bill's money was given back. */
+  /** The list value of what was given free on it. */
+  freePaise?: number;
+  /** Taken off by credit notes. */
+  returnedPaise?: number;
+  /** What was taken, less anything handed back on a return. A cancelled bill's money was given back. */
   payments: { method: PaymentMethod; amountPaise: number }[];
   cancelled: boolean;
   cancelReason: string;
+  /** Set on a bill sold through a delivery platform. */
+  platform?: { platform: Platform; orderId: string };
   /** What this bill's invoice has, or may have, on a government portal. */
   onPortal?: PortalItem[];
 }

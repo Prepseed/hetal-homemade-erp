@@ -13,6 +13,8 @@ export interface ItemKey {
 
 /** For pickers and tables: what an item is called, how it is measured and how much there is. */
 export interface StockItem extends ItemKey {
+  /** The shop's short code; "" or missing when it has none. */
+  code?: string;
   name: string;
   unit: UnitKind;
   /** "Raw material", "Packaging" or the catalogue category's name. */
@@ -94,6 +96,7 @@ export interface BlockedFor {
  */
 export interface AvailabilityRow {
   productId: string;
+  code?: string;
   name: string;
   /** The category's name. */
   group: string;

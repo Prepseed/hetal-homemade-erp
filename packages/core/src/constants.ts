@@ -46,12 +46,16 @@ export const PERMISSIONS = [
   "purchase",
   /** BOMs and production. */
   "production",
+  /** Bringing lists in from Excel: customers, items, stock. */
+  "import",
+  /** The books of account: vouchers, opening balances and the statements. */
+  "accounts",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   admin: PERMISSIONS,
-  manager: PERMISSIONS.filter((p) => p !== "users"),
+  manager: PERMISSIONS.filter((p) => p !== "users" && p !== "import"),
   sales: ["orders.view", "orders.write", "orders.confirm", "orders.cancel", "customers", "whatsapp", "pos"],
   kitchen: ["orders.view", "kitchen", "approve.production", "packing", "stock", "production"],
   packer: ["orders.view", "packing"],
@@ -66,7 +70,9 @@ export function permissionsFor(roles: readonly Role[]): Permission[] {
   return [...set];
 }
 
-export const ORDER_SOURCES = ["counter", "phone", "whatsapp", "online"] as const;
+/** The channels staff choose between when booking an order. A platform sale is billed at the counter, not booked. */
+export const STAFF_ORDER_SOURCES = ["counter", "phone", "whatsapp", "online"] as const;
+export const ORDER_SOURCES = [...STAFF_ORDER_SOURCES, "swiggy", "zomato"] as const;
 export type OrderSource = (typeof ORDER_SOURCES)[number];
 
 /** A booked order goes through the kitchen; a counter bill is sold from stock there and then. */
@@ -85,7 +91,7 @@ export const MATERIAL_KIND_LABELS: Record<MaterialKind, string> = { raw: "Raw ma
 export const STOCK_KINDS = ["material", "product"] as const;
 export type StockKind = (typeof STOCK_KINDS)[number];
 
-export const STOCK_REASONS = ["opening", "purchase", "made", "used", "sold", "packed", "adjusted", "wasted", "returned"] as const;
+export const STOCK_REASONS = ["opening", "purchase", "made", "used", "sold", "packed", "adjusted", "wasted", "returned", "sent_back"] as const;
 export type StockReason = (typeof STOCK_REASONS)[number];
 export const STOCK_REASON_LABELS: Record<StockReason, string> = {
   opening: "Opening stock",
@@ -97,6 +103,7 @@ export const STOCK_REASON_LABELS: Record<StockReason, string> = {
   adjusted: "Count corrected",
   wasted: "Wastage",
   returned: "Came back",
+  sent_back: "Sent back to supplier",
 };
 
 export const PURCHASE_STATUSES = ["draft", "ordered", "part_received", "received", "cancelled"] as const;
@@ -128,13 +135,40 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export const FULFILMENTS = ["pickup", "delivery"] as const;
 export type Fulfilment = (typeof FULFILMENTS)[number];
 
-export const PAYMENT_METHODS = ["cash", "card", "paytm", "upi"] as const;
+export const PAYMENT_METHODS = ["cash", "card", "paytm", "upi", "cheque", "bank", "swiggy", "zomato"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", paytm: "Paytm", upi: "UPI" };
+export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", paytm: "Paytm", upi: "UPI", cheque: "Cheque", bank: "Bank transfer", swiggy: "Swiggy", zomato: "Zomato" };
 
 /** Paid at the shop before a delivery leaves. Cash is taken for a delivery only when it is collected at the door. */
-export const DELIVERY_PAYMENT_METHODS: readonly PaymentMethod[] = ["paytm", "upi", "card"];
+export const DELIVERY_PAYMENT_METHODS: readonly ShopPaymentMethod[] = ["paytm", "upi", "card", "cheque", "bank"];
+
+/**
+ * Delivery platforms. A sale through one is paid to the platform, which keeps its commission and settles the rest into
+ * the bank later. Their names are payment methods too, so the bill reads as paid, but nobody at the shop picks them.
+ */
+export const PLATFORMS = ["swiggy", "zomato"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+export const PLATFORM_LABELS: Record<Platform, string> = { swiggy: "Swiggy", zomato: "Zomato" };
+
+/** The ways of paying a person can choose. */
+export const SHOP_PAYMENT_METHODS = ["cash", "card", "paytm", "upi", "cheque", "bank"] as const;
+/** What staff can choose by hand: a platform's money is only ever written by its own sale. */
+export type ShopPaymentMethod = (typeof SHOP_PAYMENT_METHODS)[number];
+
+/** What can be taken at the door. */
+export const DOOR_PAYMENT_METHODS: readonly ShopPaymentMethod[] = ["cash", "upi", "card", "paytm", "cheque"];
+
+/** A day's takings, one figure for each way of paying: `cashPaise`, `upiPaise` and so on. */
+export type MethodTotals = Record<`${PaymentMethod}Paise`, number>;
+
+/**
+ * A credit note is entered against an order, and a debit note against a purchase, in the same place as a payment, so
+ * that what is due comes down. No money moves: reports of money paid or received leave these rows out.
+ */
+export const CREDIT_NOTE = "credit_note";
+export const DEBIT_NOTE = "debit_note";
+export const emptyMethodTotals = (): MethodTotals => Object.fromEntries(PAYMENT_METHODS.map((m) => [`${m}Paise`, 0])) as MethodTotals;
 
 /** Where the money changed hands. */
 export const PAYMENT_CHANNELS = ["store", "delivery"] as const;
@@ -161,7 +195,7 @@ export type OfferKind = (typeof OFFER_KINDS)[number];
 export const OFFER_SCOPES = ["all", "category", "product", "box"] as const;
 export type OfferScope = (typeof OFFER_SCOPES)[number];
 
-export const AUDIT_MODULES = ["order", "payment", "product", "box", "customer", "offer", "staff", "settings", "reply", "account", "export", "material", "supplier", "purchase", "bom", "production", "stock", "bill"] as const;
+export const AUDIT_MODULES = ["order", "payment", "product", "box", "customer", "offer", "staff", "settings", "reply", "account", "export", "material", "supplier", "purchase", "bom", "production", "stock", "bill", "books"] as const;
 export type AuditModule = (typeof AUDIT_MODULES)[number];
 export const AUDIT_MODULE_LABELS: Record<AuditModule, string> = {
   order: "Orders",
@@ -182,6 +216,7 @@ export const AUDIT_MODULE_LABELS: Record<AuditModule, string> = {
   production: "Production",
   stock: "Stock",
   bill: "Counter bills",
+  books: "Accounts",
 };
 
 export const CATEGORIES = ["katli", "nougat", "fudge", "crackle", "chocolate", "ganache", "traditional", "classic", "coffee", "mocktail", "sharbat", "mix", "gifting", "other"] as const;
@@ -226,5 +261,5 @@ export const CHECK_ITEMS = [
 export type CheckKey = (typeof CHECK_ITEMS)[number]["key"];
 
 /** Realtime topics. Events carry no data: a screen that cares simply re-reads through the API. */
-export const TOPICS = ["orders", "catalogue", "inbox", "settings", "users", "stock", "purchases", "production"] as const;
+export const TOPICS = ["orders", "catalogue", "inbox", "settings", "users", "stock", "purchases", "production", "accounts"] as const;
 export type Topic = (typeof TOPICS)[number];

@@ -139,6 +139,8 @@ export interface BomRow extends CostTotals {
   packKey: string | null;
   /** The item made, or the box packed. */
   name: string;
+  /** The item's short code; "" for a box. */
+  code?: string;
   /** The item's category; "Packing" for a box. */
   group: string;
   unit: UnitKind;

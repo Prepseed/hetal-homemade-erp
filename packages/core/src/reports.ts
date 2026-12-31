@@ -3,7 +3,7 @@
  * Figures are by REQUIRED date. Unless a field says otherwise they count CONFIRMED orders only (handed over or
  * not); drafts, held and awaiting-approval orders are not sales yet.
  */
-import type { Category, Fulfilment, InvoiceType, OrderChannel, OrderSource, OrderStatus, PaymentChannel, PaymentMethod, StockKind, StockReason } from "./constants";
+import type { Category, Fulfilment, InvoiceType, MethodTotals, OrderChannel, OrderSource, OrderStatus, PaymentChannel, PaymentMethod, StockKind, StockReason } from "./constants";
 import type { DueRow } from "./types";
 import type { UnitKind } from "./units";
 
@@ -21,6 +21,8 @@ export interface ReportSummary {
     orders: number;
     boxes: number;
     valuePaise: number;
+    /** Credit notes dated in the period. They are not taken off `valuePaise`: net sales are the one less the other. */
+    returnedPaise: number;
     /** Payments received against these orders, whenever they were paid. */
     collectedPaise: number;
     /** Value still unpaid on these orders. */
@@ -39,9 +41,9 @@ export interface ReportSummary {
     counterPaise: number;
   };
   /** The same number of days immediately before `from`, for "up/down" comparisons. */
-  previous: { orders: number; boxes: number; valuePaise: number; collectedPaise: number };
+  previous: { orders: number; boxes: number; valuePaise: number; returnedPaise: number; collectedPaise: number };
   /** Every date in the range, in order, zeros included. */
-  daily: { date: string; orders: number; boxes: number; valuePaise: number; pickup: number; delivery: number }[];
+  daily: { date: string; orders: number; boxes: number; valuePaise: number; returnedPaise: number; pickup: number; delivery: number }[];
   bySource: { key: OrderSource; orders: number; valuePaise: number }[];
   byFulfilment: { key: Fulfilment; orders: number; valuePaise: number }[];
   /** ALL orders of the period by status, cancelled and drafts included. Counter bills count only once billed. */
@@ -62,10 +64,10 @@ export interface ReportSummary {
  * `GET /api/exports/{kind}?from&to` returns an Excel workbook built on the server. `production` takes `date`
  * instead; `customers` and `dues` take nothing; `collections` goes by payment date (needs `billing`, as `dues` does);
  * `discounts` needs `discounts`; `audit` needs `audit`; `invoices` goes by INVOICE date, as a GST return does. `purchases`, `stock`, `batches`
- * (what was made) and `gst` (sales and purchase registers) are the workbooks of those reports. Permissions: `customers` needs `customers`,
+ * (what was made), `gst` (sales and purchase registers), `advance`, `packs` and `monthly` (which takes `fy`) are the workbooks of those reports. Permissions: `customers` needs `customers`,
  * `production` (the kitchen sheet) needs `orders.view`, every other kind needs `reports`.
  */
-export const EXPORT_KINDS = ["sales", "orders", "items", "payments", "invoices", "customers", "production", "collections", "dues", "discounts", "audit", "purchases", "stock", "batches", "gst"] as const;
+export const EXPORT_KINDS = ["sales", "orders", "items", "payments", "invoices", "customers", "production", "collections", "dues", "discounts", "audit", "purchases", "stock", "batches", "gst", "advance", "packs", "monthly", "creditnotes", "debitnotes", "platforms", "daybook", "statement", "trialbalance", "profitloss", "balancesheet", "partydues"] as const;
 export type ExportKind = (typeof EXPORT_KINDS)[number];
 
 export interface ExportFile {
@@ -86,11 +88,13 @@ export interface SalesSnapshot {
   orders: number;
   boxes: number;
   salesPaise: number;
+  /** Credit notes dated in the period; `salesPaise` is before them. */
+  returnedPaise: number;
   receivedPaise: number;
   discountPaise: number;
   averageOrderPaise: number;
   /** The same number of days immediately before. */
-  previous: { orders: number; boxes: number; salesPaise: number; receivedPaise: number };
+  previous: { orders: number; boxes: number; salesPaise: number; returnedPaise: number; receivedPaise: number };
   /** Of the sales, what was billed at the counter. */
   counter: { bills: number; salesPaise: number };
   /** Every unpaid balance on confirmed orders, whatever the period. */
@@ -119,17 +123,21 @@ export interface MoneyReport {
     count: number;
     byMethod: { key: PaymentMethod; amountPaise: number; count: number }[];
     byChannel: { key: PaymentChannel; amountPaise: number; count: number }[];
-    daily: { date: string; cashPaise: number; cardPaise: number; paytmPaise: number; upiPaise: number; totalPaise: number }[];
+    daily: ({ date: string; totalPaise: number } & MethodTotals)[];
   };
   /** By required date, confirmed orders. gross = list value; net = what was charged, delivery included. */
   sales: {
     orders: number;
     grossPaise: number;
     offerDiscountPaise: number;
+    /** What typed prices took off the list value; below zero when they added to it. */
+    ownPriceDiscountPaise: number;
     manualDiscountPaise: number;
     deliveryFeePaise: number;
     netPaise: number;
-    daily: { date: string; grossPaise: number; discountPaise: number; netPaise: number }[];
+    /** Credit notes dated in the period; `netPaise` is after discounts but before these. */
+    returnedPaise: number;
+    daily: { date: string; grossPaise: number; discountPaise: number; netPaise: number; returnedPaise: number }[];
   };
   /** By invoice date. */
   gst: { invoices: number; taxablePaise: number; taxPaise: number; totalPaise: number; daily: { date: string; invoices: number; taxablePaise: number; taxPaise: number; totalPaise: number }[] };
@@ -320,10 +328,31 @@ export interface GstPurchase extends GstTax {
   rates: GstRateRow[];
 }
 
-/** `GET /api/reports/gst?from&to` (permission `reports`). Voided invoices are listed but left out of the sums. */
+/** A credit note (sales) or a debit note (purchases). Its tax comes off the period it was given in. */
+export interface GstNote extends GstTax {
+  key: string;
+  noteNo: string;
+  date: string;
+  /** The invoice, or the supplier's bill, that it corrects. */
+  againstNo: string;
+  /** The order or the purchase. */
+  ref: string;
+  name: string;
+  gstin: string;
+  stateCode: string;
+  /** Credit notes only: the kind of invoice corrected. */
+  type?: InvoiceType;
+  totalPaise: number;
+  rates: GstRateRow[];
+}
+
+/**
+ * `GET /api/reports/gst?from&to` (permission `reports`). Voided invoices are listed but left out of the sums. The rows
+ * are the invoices and bills as issued; `byRate` has the period's credit and debit notes taken off.
+ */
 export interface GstReport {
   from: string;
   to: string;
-  sales: { rows: GstSale[]; byRate: (GstRateRow & { type: InvoiceType })[] };
-  purchases: { rows: GstPurchase[]; byRate: GstRateRow[] };
+  sales: { rows: GstSale[]; notes: GstNote[]; byRate: (GstRateRow & { type: InvoiceType })[] };
+  purchases: { rows: GstPurchase[]; notes: GstNote[]; byRate: GstRateRow[] };
 }

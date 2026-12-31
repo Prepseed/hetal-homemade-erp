@@ -1,5 +1,6 @@
 /** Client-safe shapes the API answers with. `ref` is the encrypted id used in web page addresses. */
 import type { AuditModule, Category, CheckKey, DeliveryStatus, Fulfilment, OfferKind, OfferScope, OrderChannel, OrderSource, OrderStatus, PackGrams, PaymentChannel, PaymentMethod, Permission, PromiseStatus, Role, Topic } from "./constants";
+import type { StoredOrderExtras } from "./schemas";
 import type { PortalItem } from "./compliance";
 import type { InvoiceBuyer } from "./erp";
 import type { InkPage } from "./ink";
@@ -33,6 +34,8 @@ export interface Product {
   hsn?: string;
   /** Finished stock below this (grams or pieces) is low. Null: no warning. */
   minStockQty?: number | null;
+  /** The shop's short code for it; "" when it has none. */
+  code?: string;
 }
 
 export interface BoxType {
@@ -57,6 +60,8 @@ export interface Catalogue {
   boxTypes: BoxType[];
   /** Offers running today: pricing applies the best one to each new line. */
   offers?: Offer[];
+  /** Grams: the pack weights offered as quick choices when something is sold by weight (from settings). */
+  packSizes?: number[];
 }
 
 /** "loose" is one item sold by weight: a counter sale or a bulk order. */
@@ -82,6 +87,10 @@ export interface OrderLine {
   separateBag: boolean;
   sticker: string;
   note: string;
+  /** Given free of charge. */
+  complimentary?: boolean;
+  /** The price typed at billing, per box or unit, in place of the list price. */
+  ownPricePaise?: number | null;
 }
 
 export interface PricedLine extends OrderLine {
@@ -91,6 +100,10 @@ export interface PricedLine extends OrderLine {
   listPricePaise?: number;
   offerId?: string;
   offerName?: string;
+  /** The coupon code that brought the offer, when one did. */
+  coupon?: string;
+  /** Who gave the line free or typed its price. */
+  priceBy?: string;
   /** Resolved names, so printouts stay readable even if the catalogue changes later. */
   title: string;
   detail: string;
@@ -116,6 +129,11 @@ export interface Settings {
   invoiceTerms: string;
   /** Off when input GST is claimed back, so it is not part of what stock cost. */
   stockCostIncludesTax: boolean;
+  /** What each delivery platform keeps of a sale, in per cent. */
+  swiggyCommissionPct: number;
+  zomatoCommissionPct: number;
+  /** Grams: pack weights offered as quick choices when something is sold by weight. */
+  packSizes: number[];
   /** The shop's town and pincode, which the e-invoice and e-way bill portals ask for apart from the address. */
   city: string;
   pincode: string;
@@ -167,6 +185,8 @@ export interface OrderSummary {
   deliveryStatus: DeliveryStatus | null;
   deliveryPerson: string;
   collectOnDelivery: boolean;
+  /** Delivery contact, the buyer's purchase order and the payment date; missing when none was entered. */
+  extras?: StoredOrderExtras;
 }
 
 export interface Approval {
@@ -175,6 +195,8 @@ export interface Approval {
 }
 
 export interface OrderDetail extends OrderSummary {
+  /** Why something on it is free; "" or missing when nothing is. */
+  complimentaryReason?: string;
   address: string;
   notes: string;
   lines: PricedLine[];
@@ -183,6 +205,8 @@ export interface OrderDetail extends OrderSummary {
   discountReason: string;
   customerRef: string;
   billing?: InvoiceBuyer | null;
+  /** Taken off by credit notes. Part of `paidPaise`, which is otherwise money. */
+  returnedPaise?: number;
   priceChecks: PriceCheck[];
   delivery: DeliveryInfo | null;
   promises: PaymentPromise[];
@@ -203,6 +227,8 @@ export interface OrderDetail extends OrderSummary {
 
 export interface SheetRow {
   productId: string;
+  /** The item's short code; "" when it has none. */
+  code: string;
   name: string;
   category: Category;
   boxes250: number;
@@ -414,6 +440,8 @@ export interface Offer {
   startsOn: string;
   endsOn: string;
   isActive: boolean;
+  /** A coupon: the offer goes only on a bill or order its code is typed on. Missing: it applies by itself. */
+  code?: string;
   createdBy: string;
   createdAt: string;
 }
@@ -445,6 +473,41 @@ export interface ManualDiscountRow {
   by: string;
 }
 
+/** `GET /api/offers/given?from&to` (permission `discounts`): what went out free, and lines sold at a typed price. */
+export interface GivenAway {
+  free: {
+    orderRef: string;
+    orderNo: string;
+    date: string;
+    customerName: string;
+    /** "2 × Kesar Katli 500 g" */
+    items: string;
+    boxes: number;
+    /** At list price, a waived delivery charge included. */
+    listPaise: number;
+    /** Nothing on it was charged. */
+    whole: boolean;
+    reason: string;
+    by: string;
+  }[];
+  ownPrices: {
+    /** Order and line together: a row's own key. */
+    key: string;
+    orderRef: string;
+    orderNo: string;
+    date: string;
+    customerName: string;
+    item: string;
+    boxes: number;
+    /** Per box. */
+    listPaise: number;
+    pricePaise: number;
+    /** Over all its boxes; below zero when the price was raised. */
+    savedPaise: number;
+    by: string;
+  }[];
+}
+
 /* ------------------------------------------------- price history and check */
 
 export interface PriceHistoryRow {
@@ -469,6 +532,10 @@ export interface PriceCheck {
   /** Per box, today's list price. */
   listNowPaise: number;
   offerName: string;
+  /** Given free. */
+  complimentary?: boolean;
+  /** Sold at a price typed for this line. */
+  ownPrice?: boolean;
   /** The list price has moved since this line was booked. */
   differs: boolean;
   /** Price changes of the sweets or box on this line, newest first. */
@@ -549,9 +616,13 @@ export interface DueRow {
   totalPaise: number;
   paidPaise: number;
   duePaise: number;
+  /** Taken off by credit notes, already left out of `totalPaise` and `paidPaise`. */
+  returnedPaise?: number;
   handedOver: boolean;
   collectOnDelivery: boolean;
   deliveryPerson: string;
+  /** The date payment was agreed for when the order was booked; "" when none. */
+  paymentDueDate: string;
   /** The open commitment to pay, if one was made. */
   promise: PaymentPromise | null;
 }

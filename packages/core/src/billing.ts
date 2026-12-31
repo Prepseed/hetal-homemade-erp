@@ -6,6 +6,7 @@ import { z } from "zod";
 import { gstinValid } from "./compliance";
 import { INVOICE_TYPES } from "./constants";
 import type { InvoiceBuyer } from "./erp";
+import type { OrderExtras, PlatformSale } from "./schemas";
 import { GSTIN_PATTERN, apportion, billTax } from "./gst";
 import type { Catalogue, OrderLine, Settings } from "./types";
 
@@ -47,6 +48,10 @@ export interface BillLine {
   igstPaise: number;
   /** amount less discount. */
   totalPaise: number;
+  /** Given free. */
+  complimentary?: boolean;
+  /** Per box at list price, kept where the line is free or sold at a typed price. */
+  listPaise?: number;
 }
 
 export interface TaxRow {
@@ -86,6 +91,8 @@ export interface InvoiceSnapshot {
   customerName: string;
   phone: string;
   terms: string;
+  /** Sold through Swiggy or Zomato. */
+  platform?: PlatformSale;
 }
 
 /** `GET /api/orders/{id}/invoice` */
@@ -96,6 +103,8 @@ export interface InvoiceDoc extends InvoiceSnapshot {
   payments: { method: string; amountPaise: number }[];
   /** Set when the invoice was cancelled. */
   voidedAt: string | null;
+  /** The buyer's purchase order and the payment date, as the order says them now. */
+  extras?: OrderExtras;
   /** The e-invoice portal's answer, while the IRN stands. `qr` is its signed QR as a picture, "" when not recorded. */
   einvoice?: { irn: string; ackNo: string; ackDate: string; qr: string } | null;
   ewayBill?: { ewbNo: string; date: string; validUntil: string } | null;
@@ -115,13 +124,17 @@ export function lineTax(line: OrderLine, catalogue: Catalogue, settings: Pick<Se
 }
 
 export interface BillInput {
-  lines: { title: string; detail: string; boxes: number; unitPricePaise: number; gstRate: number; hsn: string }[];
+  lines: { title: string; detail: string; boxes: number; unitPricePaise: number; gstRate: number; hsn: string; complimentary?: boolean; listPaise?: number }[];
   discountPaise: number;
   deliveryFeePaise: number;
+  /** A delivery charge not taken because the whole order is free. */
+  waivedDeliveryPaise?: number;
+  /** What that charge is called, when it is not for delivery. */
+  deliveryTitle?: string;
   interState: boolean;
 }
 
-export function computeBill({ lines, discountPaise, deliveryFeePaise, interState }: BillInput): Bill {
+export function computeBill({ lines, discountPaise, deliveryFeePaise, deliveryTitle = "Delivery charge", waivedDeliveryPaise = 0, interState }: BillInput): Bill {
   const amounts = lines.map((l) => l.unitPricePaise * l.boxes);
   const itemsPaise = amounts.reduce((a, b) => a + b, 0);
   const discount = Math.min(discountPaise, itemsPaise);
@@ -132,10 +145,16 @@ export function computeBill({ lines, discountPaise, deliveryFeePaise, interState
     return { title, detail, hsn, gstRate, boxes, ratePaise, amountPaise, discountPaise: off, ...billTax(totalPaise, gstRate, interState), totalPaise };
   };
 
-  const out = lines.map((l, i) => bill(l.title, l.detail, l.hsn, l.gstRate, l.boxes, l.unitPricePaise, amounts[i]!, shares[i]!));
+  const out = lines.map((l, i): BillLine => ({
+    ...bill(l.title, l.detail, l.hsn, l.gstRate, l.boxes, l.unitPricePaise, amounts[i]!, shares[i]!),
+    ...(l.complimentary ? { complimentary: true } : {}),
+    ...(l.listPaise ? { listPaise: l.listPaise } : {}),
+  }));
   // Delivery goes with the goods, so it is taxed as the main item is.
   const main = out.reduce<BillLine | null>((best, l) => (!best || l.amountPaise > best.amountPaise ? l : best), null);
-  const delivery = deliveryFeePaise > 0 ? bill("Delivery charge", "", main?.hsn ?? "", main?.gstRate ?? 0, 1, deliveryFeePaise, deliveryFeePaise, 0) : null;
+  const fee = (detail: string, paise: number) => bill(deliveryTitle, detail, main?.hsn ?? "", main?.gstRate ?? 0, 1, paise, paise, 0);
+  const delivery: BillLine | null =
+    deliveryFeePaise > 0 ? fee("", deliveryFeePaise) : waivedDeliveryPaise > 0 ? { ...fee("Complimentary", 0), complimentary: true, listPaise: waivedDeliveryPaise } : null;
 
   const all = delivery ? [...out, delivery] : out;
   const rows = new Map<string, TaxRow>();

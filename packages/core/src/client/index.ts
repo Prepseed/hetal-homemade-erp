@@ -4,6 +4,7 @@
  */
 import { io, type Socket } from "socket.io-client";
 import { ENCRYPTED_HEADER, TICKET_HEADER, additionalData, createKeyPair, deriveKeyBytes, importAesKey, open, seal } from "../transport";
+import { APPROVAL_NEEDED, type ApprovalNeeded } from "../approvals";
 import { TOPICS, type Topic } from "../constants";
 import type { ChangedEvent, MfaResetSent, MfaSetup, NoticeEvent, SessionUser } from "../types";
 
@@ -78,6 +79,11 @@ export interface ApiClient {
   onChanged(listener: (topics: Topic[]) => void): () => void;
   /** Reminders from the server's scheduled jobs. */
   onNotice(listener: (notice: NoticeEvent) => void): () => void;
+  /**
+   * Answers a `post` or `patch` refused until an administrator approves it: the id of the approval given, and the request
+   * is sent again with it, or null to give up. With no handler the refusal is thrown like any other.
+   */
+  onApprovalNeeded(handler: (needed: ApprovalNeeded) => Promise<string | null>): () => void;
 }
 
 export function createApiClient(options: { baseUrl: string; session: SessionStore }): ApiClient {
@@ -87,6 +93,9 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
   const changed = new Set<(topics: Topic[]) => void>();
   const noticed = new Set<(notice: NoticeEvent) => void>();
   const mfaNeeded = new Set<() => void>();
+  let approver: ((needed: ApprovalNeeded) => Promise<string | null>) | null = null;
+  /** The approval last given for a request, sent again if that request is repeated ("sell this stock anyway?"). */
+  const approvals = new Map<string, string>();
   let channel: Promise<Channel> | null = null;
   let refreshing: Promise<boolean> | null = null;
   let socket: Socket | null = null;
@@ -98,9 +107,9 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
     return token ? { authorization: `Bearer ${token}` } : {};
   };
 
-  async function send(url: string, init: RequestInit): Promise<Response> {
+  async function send(url: string, init: RequestInit, timeoutMs = 30_000): Promise<Response> {
     try {
-      return await fetch(url, { ...init, credentials: session.mode === "web" ? "include" : "omit", signal: AbortSignal.timeout(30_000) });
+      return await fetch(url, { ...init, credentials: session.mode === "web" ? "include" : "omit", signal: AbortSignal.timeout(timeoutMs) });
     } catch {
       throw new ApiError(0, "NETWORK_ERROR", "Could not reach the server. Check the connection and try again.");
     }
@@ -147,7 +156,8 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
       payload = JSON.stringify({ d: await seal(key, body ?? {}, additionalData("req", method, url.pathname)) });
     }
 
-    const res = await send(url.toString(), { method, headers, body: payload });
+    // An import writes a whole file of rows in one go, so it is given longer.
+    const res = await send(url.toString(), { method, headers, body: payload }, path.startsWith("/api/import/") ? 300_000 : undefined);
     let answer = (await res.json().catch(() => null)) as Envelope | null;
     if (answer?.d && res.headers.get(ENCRYPTED_HEADER) === "1") answer = await open<Envelope>(key, answer.d, additionalData("res", method, url.pathname));
     if (res.ok && answer?.success) return answer.data as T;
@@ -193,6 +203,27 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
         for (const listener of signedOut) listener();
       }
       throw err;
+    }
+  }
+
+  async function write<T>(method: "POST" | "PATCH", path: string, body: unknown): Promise<T> {
+    const fields = body && typeof body === "object" ? (body as { billId?: string }) : null;
+    // Every counter bill goes to one address, so each keeps its own.
+    const slot = `${path} ${fields?.billId ?? ""}`;
+    let approvalId = approvals.get(slot);
+    for (;;) {
+      try {
+        const out = await request<T>(method, path, approvalId && fields ? { ...fields, approvalId } : body);
+        approvals.delete(slot);
+        return out;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === APPROVAL_NEEDED && approver && fields)) throw err;
+        const { challenge = "", summary = "", total } = err.fields;
+        const given = await approver({ message: err.message, challenge, summary: summary.split("\n"), totalPaise: Number(total) });
+        if (!given) throw new ApiError(err.status, "APPROVAL_DECLINED", "Not saved: it needs an administrator's approval.");
+        approvalId = given;
+        approvals.set(slot, given);
+      }
     }
   }
 
@@ -267,8 +298,8 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
     session,
     baseUrl,
     get: (path, params) => request("GET", path, undefined, params),
-    post: (path, body) => request("POST", path, body),
-    patch: (path, body) => request("PATCH", path, body),
+    post: (path, body) => write("POST", path, body),
+    patch: (path, body) => write("PATCH", path, body),
     delete: (path) => request("DELETE", path),
     async login(email, password) {
       const out = await request<{ user: SessionUser; tokens?: { accessToken: string; refreshToken: string } }>("POST", "/api/auth/login", {
@@ -328,6 +359,12 @@ export function createApiClient(options: { baseUrl: string; session: SessionStor
     onNotice(listener) {
       noticed.add(listener);
       return () => noticed.delete(listener);
+    },
+    onApprovalNeeded(handler) {
+      approver = handler;
+      return () => {
+        if (approver === handler) approver = null;
+      };
     },
   };
 }

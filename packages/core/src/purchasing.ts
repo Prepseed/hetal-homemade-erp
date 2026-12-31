@@ -211,7 +211,10 @@ export interface PurchaseRow {
   amountPaise: number;
   taxPaise: number;
   totalPaise: number;
+  /** Money paid. */
   paidPaise: number;
+  /** Taken off by debit notes. */
+  returnedPaise?: number;
   /** For goods received and not yet paid for. */
   duePaise: number;
   createdBy: string;
@@ -267,6 +270,7 @@ export interface PurchaseList {
 
 /** Something that can be bought, with what the purchase form fills in by itself. */
 export interface PurchaseItem extends ItemKey {
+  code?: string;
   name: string;
   unit: UnitKind;
   group: string;

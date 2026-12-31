@@ -16,6 +16,7 @@ export function buildSheetTotals(orders: readonly { lines: readonly OrderLine[] 
       const p = products.get(productId);
       r = {
         productId,
+        code: p?.code ?? "",
         name: p?.name ?? "Unknown sweet",
         category: p?.category ?? "other",
         boxes250: 0,

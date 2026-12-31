@@ -73,7 +73,16 @@ export interface EwayRecord {
   cancelled?: PortalCancel;
 }
 
+/** A credit note is registered on the e-invoice portal in its own right, as document type CRN. It has no e-way bill. */
+export interface CreditNoteRecord {
+  einvoice?: EInvoiceRecord;
+  /** When a file holding it was last downloaded. */
+  sent?: string;
+}
+
 export interface Compliance {
+  /** Credit notes against this invoice, by their number. */
+  creditNotes?: Record<string, CreditNoteRecord>;
   details?: ComplianceDetails;
   einvoice?: EInvoiceRecord;
   eway?: EwayRecord;
@@ -293,6 +302,8 @@ export interface PortalRow {
   einvoice: PortalState;
   eway: PortalState;
   onPortal: PortalItem[];
+  /** Set on a credit note: the invoice it corrects. `invoiceId` and `invoiceNo` are then the note's own. */
+  against?: string;
   /** What to fix before each file can be made; empty when it is ready, or not needed. */
   einvoiceProblems: string[];
   ewayProblems: string[];
@@ -317,6 +328,8 @@ export interface OrderCompliance {
   /** Goods staying in this pincode need their distance typed in. */
   shopPincode: string;
   invoices: InvoiceCompliance[];
+  /** Credit notes of this order that the e-invoice portal is owed, or has. */
+  creditNotes: InvoiceCompliance[];
 }
 
 /** `GET /api/compliance/pending` */
