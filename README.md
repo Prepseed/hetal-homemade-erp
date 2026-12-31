@@ -26,7 +26,7 @@ yarn install
 # create apps/web/.env (variables: apps/web/src/server/env.ts)
 yarn db:migrate
 yarn catalogue:load   # new database only: sweets, boxes, website pages, WhatsApp replies
-ADMIN_NAME="Your Name" ADMIN_EMAIL=you@example.com ADMIN_PASSWORD='choose-one' yarn admin:create
+ADMIN_NAME="Your Name" ADMIN_EMAIL=you@hetalshomemade.com ADMIN_PASSWORD='choose-one' yarn admin:create
 yarn dev           # terminal 1: http://localhost:3000
 yarn dev:desktop   # terminal 2: the Windows app
 ```
@@ -39,7 +39,7 @@ every 24 hours, without signing anyone out. Whoever signs in first with an admin
 sets it up, so each administrator should do so as soon as the account exists. Phone and codes both lost, or a new
 phone: **Reset by text message** (on the code screen, or in the account menu) texts a code to the mobile number on the
 account through MSG91 (after the password again), removes the old authenticator and signs their other devices out (settings in
-[docs/deploy.md](docs/deploy.md)). Without a mobile number: `yarn mfa:reset person@example.com` on the server. Changing your own mobile number or
+[docs/deploy.md](docs/deploy.md)). Without a mobile number: `yarn mfa:reset person@hetalshomemade.com` on the server. Changing your own mobile number or
 password under Staff asks for your current password.
 
 ### Running the checks
@@ -56,7 +56,7 @@ Electron 45 downloads its program on first use. If the desktop app will not star
 
 `yarn build`, then `yarn sample:up`: a private database on this PC with invented customers, about 700 orders, offers
 and payments, served on http://127.0.0.1:3100. It never touches the database in `apps/web/.env`. Sign in as
-`demo@example.com` with `Demo@12345`. Ctrl+C stops it; delete `apps/web/.data/pg-demo` for fresh dates.
+`demo@hetalshomemade.com` with `Demo@12345`. Ctrl+C stops it; delete `apps/web/.data/pg-demo` for fresh dates.
 
 ## Commands
 

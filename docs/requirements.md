@@ -66,6 +66,22 @@ confirmed ──► packed ──► final check ──► payment + invoice ─
 | R44 | **E-invoice and e-way bill** (added 2026-12-29), for online and other orders: the government's JSON file is made from the invoice and uploaded on the portal, the IRN, signed QR and e-way bill number are recorded and printed, and what is still waiting is listed. One-click filing needs a GSP or portal API login. |
 | R45 | **Item photos** (added 2026-12-29): uploaded from the item's form straight to S3 with a presigned policy, shown and downloaded through CloudFront. |
 | R46 | **Drag and drop, and files on orders** (added 2026-12-29): wherever a file is added it can be dragged and dropped or chosen. An order keeps up to 20 photos and documents, added while it is taken or from its page, private, with each addition and removal in its history. |
+| R47 | **Item codes** (added 2026-12-30, as R47 to R54 were, after comparing with the screens of the system in use today): a short code for each sweet and material, unique across both, searched wherever an item is picked and shown in lists and Excel. |
+| R48 | **Usual pack sizes**: the weights the shop sells, set in Settings and offered as one-tap choices wherever something is sold by weight. |
+| R49 | **Ways of paying**: cash, UPI, card, Paytm, cheque and bank transfer. |
+| R50 | **Delivery contact and purchase order**: who takes the delivery and their number, the buyer's PO number and date, and when payment is due. They can be added after handover. |
+| R51 | **Quotation, proforma and delivery challan**, printed from the order. Their totals match the invoice that follows; the challan carries no prices. |
+| R52 | **Sales returns and purchase returns**: credit notes and debit notes, printed, listed, exported to Excel and counted in the GST report. |
+| R53 | **Three more reports**: orders by delivery date with advance and pending; quantities sold by pack size; sales against purchases month by month, April to March. |
+| R54 | **Import from Excel**: customers, items and materials with their codes, opening stock and low-stock levels, from a template, with a preview before anything is written. |
+| R55 | **Swiggy and Zomato sales** (decided 2026-12-31, Swiggy by default): billed at the counter with the platform's order ID, the parcel charge and the amount the platform shows, since platform prices differ. The platform keeps 28% and settles the rest. |
+| R56 | **Complimentary**: a single item or a whole bill given free. Stock goes out as usual; nothing is charged and it is not a sale. |
+| R57 | **Coupons** are offers with a code, picked on the bill from those running today. They do not add to an offer already running: the larger discount counts. |
+| R58 | **Accounts** are kept in the system, not in Tally (decided 2026-12-31): ledgers and groups, vouchers, opening balances, day book, cash and bank books, trial balance, profit and loss and balance sheet. |
+| R59 | **Own price at billing** (added 2026-12-31): any line can be sold at a price typed by the staff, above or below the list price. |
+| R60 | **Administrator's code** (decided 2026-12-31): a typed price, a complimentary item or bill, and a discount typed by hand are billed or confirmed only after an administrator's one-time code. |
+| R61 | **No bookkeeping by hand** (decided 2026-12-31): sales, purchases, receipts and payments post to the books by themselves. Expenses, repeating expenses, cash to and from the bank, platform payouts, GST paid and owner's money are each one plain form; the debit and credit sides are never asked for. Vouchers stay for the accountant. |
+| R62 | **Counter from the keyboard**: choose the item, pack, quantity or weight and change any line on the bill without the mouse. |
 
 ## 4. Business rules
 
@@ -90,6 +106,26 @@ confirmed ──► packed ──► final check ──► payment + invoice ─
 | Undoing | The latest delivery of a purchase, or a made batch, while none of it has been used. |
 | GST in costs | Stock is costed without the GST paid on it, unless the setting says otherwise. |
 
+### Approval rules
+
+| Rule | How it works |
+|---|---|
+| What needs the code | A typed price, a free line or bill, and a discount typed by hand, whoever is signed in. Offers and coupons need none. |
+| When | As a counter bill is made, or an order is confirmed or changed. A draft or held bill is saved without it. |
+| The code | Six digits, from the administrator's authenticator app or texted to their mobile (MSG91). It lasts 5 minutes, works once, and only for the exact changes and total shown. |
+| Record | Who approved, and what, goes on the order's history and the audit trail. |
+| Who may type a discount | Unchanged: the role must allow discounts, so billing staff cannot, even with a code. |
+| Swiggy and Zomato | The amount is the platform's own, so no code is asked. A free item on such a bill still needs one. |
+
+### Return rules
+
+| Rule | How it works |
+|---|---|
+| Value | What was actually billed, with offers, discount and GST in proportion. The delivery charge comes back only when staff tick it, in proportion to the goods returned. |
+| Money | The credit comes off what is still due first. Only money paid beyond that is handed back. |
+| Stock | Returned sweets go back into stock only when the box is ticked; packing does not. A purchase return leaves from that purchase's batches first. |
+| Date | A return counts on the date of the note, not of the original sale. |
+
 ## 5. Acceptance demo (from the RFP)
 
 1. Book **2** Celebration Boxes for local delivery, each 4 pieces of 4 varieties, with a sleeve and a separate bag for every box.
@@ -109,14 +145,14 @@ confirmed ──► packed ──► final check ──► payment + invoice ─
 | Kitchen totals added up by hand | Removed (production sheet) |
 | Customer filling details for WhatsApp orders | Customer fills the form link; staff only review |
 | Whiteboard | Stays (kitchen lead copies from the sheet) |
-| Tally accounts | **Stays manual** (Tally link quoted separately) |
+| Tally accounts | Removed: accounts are kept in this system (R58) |
 | Delivery software booking | **Stays manual** (address shown for copying; link quoted separately) |
 | Shopify orders | **Stays manual** (link quoted separately) |
 | Payment confirmation | **Stays manual**: staff record method and reference (verification quoted separately) |
 
 ## 7. Out of core scope
 
-Shopify, Tally, payment verification, delivery software (all priced separately; handwritten orders, also priced separately in the brief, are built: R31), kitchen task tracking, and the commercial proposal itself (fees, migration, training, support, timeline).
+Shopify, payment verification, delivery software (all priced separately; handwritten orders, also priced separately in the brief, are built: R31; a Tally link is no longer wanted, as accounts are kept here: R58), kitchen task tracking, and the commercial proposal itself (fees, migration, training, support, timeline).
 
 ## 8. To confirm with Hetal's before go-live
 
@@ -135,3 +171,25 @@ The build uses the assumption shown; most are settings, not code.
 11. Does the shop claim back input GST, so it is left out of what stock cost? *(yes; one setting)*
 12. Is turnover above the e-invoicing threshold (₹5 crore), and is ₹50,000 the right e-way bill limit? *(e-invoicing is off until switched on; both limits need the accountant)*
 13. Which GSP, if any, for filing e-invoices and e-way bills without the upload step? *(none yet: files are uploaded by hand)*
+14. **Answered:** accounts are managed in this system, not Tally (R58). An accountant should confirm the treatments before the books are relied on:
+    - Sales are booked on the invoice date; money taken earlier is held as customer credit.
+    - Purchases are dated by the supplier's bill (else the order), though stock comes in on receipt.
+    - The "stock cost includes tax" setting applies to all history; when on, purchases get no input credit.
+    - Platform commission is booked on the whole bill, its own GST is not split out, and a return does not reverse it.
+    - TDS and TCS are kept as amounts receivable.
+    - Cash and cheques taken at delivery stay with "Cash with delivery staff" until handed in.
+    - Purchases with no supplier go to a "cash suppliers" ledger; invoice rounding goes to "round off".
+    - There is no year-end closing: earlier years' profit is worked out when a report is read.
+    - Opening stock counts from the books' start date at the oldest-first batch cost.
+    - GST set-off: IGST credit against IGST, CGST, then SGST; CGST against CGST, then IGST; SGST against SGST, then IGST. Unused credit carries forward.
+    - No input credit is taken on expenses, GST on platform commission included, and there is no reverse charge.
+    - GST paid above or below the figure worked out goes to "GST late fee and adjustments".
+    - A platform payout a little above what is owed reduces commission; more than 25% above is refused.
+    - Things the business keeps go to fixed assets, with no depreciation.
+    The books' start date and the opening balances have to be entered before the accounts mean anything.
+15. **Answered:** one branch only, so stock transfer and stock received are not built.
+16. **Decided by us:** no requisition, issue or receipt documents. Production takes ingredients from stock by the BOM, and recording issues too would take them twice. Other use is entered as wastage.
+17. **Answered:** no Sodexo or coupon payments. What was entered as Sodexo is Swiggy and Zomato (R55); coupons are offers (R57).
+18. Is GST on Swiggy and Zomato sales charged by the shop, as for any sale of sweets, or paid by the platform? *(by the shop; needs the accountant)*
+19. Should Swiggy and Zomato bills need the administrator's code too? Without it, goods can be billed to a made-up order ID. *(no: check the order IDs in the Platforms report against each payout statement)*
+20. Do the money reports count a platform sale as received on the day billed, or only once paid out? *(on the day billed, under Swiggy or Zomato; the accounts hold it as receivable until the payout is entered)*

@@ -152,16 +152,16 @@ AWS_CLOUDFRONT_DOMAIN=            # the address item photos are read from, witho
 INTERAKT_API_KEY=
 INTERAKT_WEBHOOK_SECRET=
 
-# Text messages (MSG91), for resetting an administrator's authenticator. See below.
-PHONE_SMS_AUTHKEY=
-PHONE_SMS_TEMPLATE_ID=
+# Text messages (MSG91), for an administrator's codes. See below.
+MSG91_AUTH_KEY=
+MSG91_OTP_SENDING_TEMPLATE=
 ```
 
-- **Text messages:** `PHONE_SMS_AUTHKEY` is the MSG91 auth key, `PHONE_SMS_TEMPLATE_ID` the DLT-approved Flow template reading
-  "Your ##var1## verification code is ##var2##" (the same names and template as kataria). Optional: `PHONE_SMS_SENDER`,
-  `PHONE_SMS_OTP_VAR` (default `var2`) and `PHONE_SMS_FLOW_URL`. Without them a production server sends nothing and the
-  reset says text messages are not set up; a development machine prints the code in the terminal. Each administrator
-  needs their own mobile number under Staff.
+- **Text messages:** `MSG91_AUTH_KEY` and `MSG91_OTP_SENDING_TEMPLATE`, the same two as PrepDesk. The template is a
+  DLT-approved Flow template whose first variable takes the business's name and second the code. Optional:
+  `MSG91_CLIENT_NAME` (default "Hetal Homemade"), `MSG91_VAR_CLIENT` and `MSG91_VAR_OTP` (default `var1`, `var2`). The
+  codes approve price changes and reset an authenticator. Without the key a production server sends nothing and says so;
+  a development machine prints the code in the terminal. Each administrator needs their own mobile number under Staff.
 
 - Developers must not have a copy of this file or its `AES_DB_KEY`: whoever has the key can read the data (see
   [architecture](architecture.md#who-can-read-the-data)).
@@ -206,7 +206,7 @@ Then delete the local key files. Keep the production `.env` only in your passwor
    cd /var/www/hetal-erp
    export NODE_EXTRA_CA_CERTS=/etc/ssl/rds/global-bundle.pem   # RDS only
    yarn catalogue:load
-   ADMIN_NAME="Full Name" ADMIN_EMAIL=you@example.com ADMIN_PHONE=9XXXXXXXXX ADMIN_PASSWORD='choose-one' yarn admin:create
+   ADMIN_NAME="Full Name" ADMIN_EMAIL=you@hetalshomemade.com ADMIN_PHONE=9XXXXXXXXX ADMIN_PASSWORD='choose-one' yarn admin:create
    ```
 
    **Confirm the catalogue prices marked "Check price" with Hetal's before taking orders.**
