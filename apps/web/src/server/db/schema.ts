@@ -1,5 +1,7 @@
-import type { BomLine, Compliance, FieldChange, InkPage, InvoiceBuyer, OtherCost, MaterialKind, PricedLine, ProductionStatus, PurchaseLine, PurchaseStatus, Role, RunInput, Settings, SitePage, StockKind, StockReason, UnitKind } from "@hetal/core";
-import { boolean, date, index, integer, pgTable, real, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import type { BomLine, Compliance, FieldChange, InkPage, InvoiceBuyer, StoredOrderExtras, OtherCost, MaterialKind, PricedLine, ProductionStatus, PurchaseLine, PurchaseStatus, ReturnLine, Role, RunInput, Settings, SitePage, StockKind, StockReason, UnitKind } from "@hetal/core";
+import type { AccountKind, AccountNature, MoneyMethod, VoucherSource, VoucherType } from "@hetal/core";
+import type { ApprovalMethod, PriceOk } from "@hetal/core";
+import { boolean, date, index, integer, jsonb, pgTable, real, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { encryptedJson, encryptedText, phoneText, searchableText, sealedInt, sealedJson, sealedName, sealedText } from "./columns";
 
 const id = () => uuid().primaryKey().defaultRandom();
@@ -70,6 +72,32 @@ export const mfaResetCodes = pgTable(
   (t) => [index("mfa_reset_codes_user_idx").on(t.userId, t.createdAt)],
 );
 
+/**
+ * An administrator being asked to approve prices typed by hand. It fits one sale or change (the fingerprint), is used
+ * once and does not last. A texted code is kept as a keyed hash; an authenticator's is not kept at all.
+ */
+export const priceApprovals = pgTable(
+  "price_approvals",
+  {
+    id: id(),
+    requestedBy: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    approverId: uuid()
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    method: text().$type<ApprovalMethod>().notNull(),
+    fingerprint: text().notNull(),
+    codeHash: text(),
+    tries: integer().notNull().default(0),
+    expiresAt: at().notNull(),
+    verifiedAt: at(),
+    usedAt: at(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("price_approvals_approver_idx").on(t.approverId, t.createdAt), index("price_approvals_requester_idx").on(t.requestedBy, t.createdAt)],
+);
+
 export const settings = pgTable("settings", {
   id: integer().primaryKey(),
   data: sealedJson<Partial<Settings>>().notNull(),
@@ -108,8 +136,10 @@ export const products = pgTable(
     hsn: text().notNull().default(""),
     /** Warn when finished stock falls below this (grams or pieces). Null: no warning. */
     minStockQty: sealedInt(),
+    /** Null when it has none. */
+    code: sealedName(),
   },
-  (t) => [uniqueIndex("products_name_uq").on(t.name)],
+  (t) => [uniqueIndex("products_name_uq").on(t.name), uniqueIndex("products_code_uq").on(t.code)],
 );
 
 export const boxTypes = pgTable(
@@ -218,6 +248,10 @@ export const orders = pgTable(
     channel: text().$type<"order" | "pos">().notNull().default("order"),
     /** Who the bill is made out to, when not simply the customer. */
     billing: sealedJson<InvoiceBuyer>(),
+    /** Delivery contact, the buyer's purchase order and the payment date. */
+    extras: sealedJson<StoredOrderExtras>(),
+    /** The prices typed by hand that an administrator has approved. */
+    priceOk: sealedJson<PriceOk>(),
     /** When its sweets and boxes were taken out of stock. */
     stockOutAt: at(),
     createdBy: text().notNull(),
@@ -422,6 +456,8 @@ export const offers = pgTable("offers", {
   startsOn: date({ mode: "string" }).notNull(),
   endsOn: date({ mode: "string" }).notNull(),
   isActive: boolean().notNull().default(true),
+  /** A coupon: the offer applies only to a bill its code is typed on. Null: it applies by itself. */
+  code: sealedText(),
   createdBy: text().notNull(),
   createdAt: createdAt(),
 });
@@ -482,8 +518,10 @@ export const materials = pgTable(
     notes: sealedText().notNull().$defaultFn(() => ""),
     isActive: boolean().notNull().default(true),
     createdAt: createdAt(),
+    /** Null when it has none. */
+    code: sealedName(),
   },
-  (t) => [uniqueIndex("materials_name_uq").on(t.name)],
+  (t) => [uniqueIndex("materials_name_uq").on(t.name), uniqueIndex("materials_code_uq").on(t.code)],
 );
 
 export const purchases = pgTable(
@@ -627,4 +665,170 @@ export const productionRuns = pgTable(
     doneAt: at(),
   },
   (t) => [uniqueIndex("production_runs_no_uq").on(t.runNo), index("production_runs_date_idx").on(t.date), index("production_runs_status_idx").on(t.status)],
+);
+
+/** Sweets and boxes a customer sent back: a credit note against the order's invoice. */
+export const salesReturns = pgTable(
+  "sales_returns",
+  {
+    id: id(),
+    returnNo: text().notNull(),
+    date: date({ mode: "string" }).notNull(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id),
+    /** The invoice it corrects; "" when the order was not billed. */
+    invoiceNo: text().notNull().default(""),
+    lines: sealedJson<ReturnLine[]>().notNull(),
+    totalPaise: sealedInt().notNull(),
+    taxPaise: sealedInt().notNull(),
+    reason: sealedText().notNull(),
+    /** Whether the goods went back into stock. */
+    restocked: boolean().notNull().default(false),
+    /** What was handed back, and how. Null: nothing was, the value came off what was due. */
+    refundMethod: text(),
+    refundPaise: sealedInt().notNull(),
+    createdBy: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("sales_returns_no_uq").on(t.returnNo), index("sales_returns_order_idx").on(t.orderId), index("sales_returns_date_idx").on(t.date)],
+);
+
+/** Goods sent back to a supplier: a debit note against the purchase. */
+export const purchaseReturns = pgTable(
+  "purchase_returns",
+  {
+    id: id(),
+    returnNo: text().notNull(),
+    date: date({ mode: "string" }).notNull(),
+    purchaseId: uuid()
+      .notNull()
+      .references(() => purchases.id),
+    lines: sealedJson<ReturnLine[]>().notNull(),
+    totalPaise: sealedInt().notNull(),
+    taxPaise: sealedInt().notNull(),
+    reason: sealedText().notNull(),
+    createdBy: text().notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("purchase_returns_no_uq").on(t.returnNo), index("purchase_returns_purchase_idx").on(t.purchaseId), index("purchase_returns_date_idx").on(t.date)],
+);
+
+/*
+ * The books of account. Only what has no other source is kept here: sales, money, purchases and notes are worked out
+ * into ledger entries from their own tables each time the books are read. A signed amount is a debit when positive.
+ */
+
+/** One row, "books": the day the books start, and which ledger each way of paying goes into. */
+export const books = pgTable("books", {
+  id: text().primaryKey(),
+  startsOn: date({ mode: "string" }),
+  methodLedgers: jsonb().$type<Partial<Record<MoneyMethod, string>>>().notNull().default({}),
+});
+
+export const accountGroups = pgTable(
+  "account_groups",
+  {
+    id: id(),
+    name: sealedName().notNull(),
+    nature: text().$type<AccountNature>().notNull(),
+    /** Null for a main group. */
+    parentId: uuid(),
+    /** Set for the groups the system makes. */
+    code: text(),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("account_groups_name_uq").on(t.name), uniqueIndex("account_groups_code_uq").on(t.code)],
+);
+
+export const ledgers = pgTable(
+  "ledgers",
+  {
+    id: id(),
+    name: sealedName().notNull(),
+    groupId: uuid()
+      .notNull()
+      .references(() => accountGroups.id),
+    /** Set for the ledgers the system makes and posts to. */
+    code: text(),
+    isActive: boolean().notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("ledgers_name_uq").on(t.name), uniqueIndex("ledgers_code_uq").on(t.code)],
+);
+
+/** What a ledger, a customer or a supplier stood at when the books started. */
+export const openingBalances = pgTable(
+  "opening_balances",
+  {
+    id: id(),
+    kind: text().$type<AccountKind>().notNull(),
+    partyId: uuid().notNull(),
+    amountPaise: sealedInt().notNull(),
+  },
+  (t) => [uniqueIndex("opening_balances_party_uq").on(t.kind, t.partyId)],
+);
+
+/** A receipt, payment, contra or journal: posted by an everyday action, or typed by hand. Cancelled, never deleted. */
+export const vouchers = pgTable(
+  "vouchers",
+  {
+    id: id(),
+    voucherNo: text().notNull(),
+    type: text().$type<VoucherType>().notNull(),
+    date: date({ mode: "string" }).notNull(),
+    reference: sealedText().notNull(),
+    narration: sealedText().notNull(),
+    totalPaise: sealedInt().notNull(),
+    createdBy: text().notNull(),
+    createdAt: createdAt(),
+    cancelledAt: at(),
+    cancelledBy: text(),
+    cancelReason: sealedText(),
+    /** The everyday action that posted it; null when typed line by line. */
+    source: text().$type<VoucherSource>(),
+    /** The month ("2026-11") a GST payment or a repeating expense is for. */
+    period: text(),
+    repeatId: uuid().references(() => repeatExpenses.id),
+    /** The bill or receipt kept with it. */
+    bill: sealedJson<{ key: string; name: string; contentType: string; size: number }>(),
+  },
+  // A repeating expense is booked once for a month, however often the job runs; a cancelled one is not booked again.
+  (t) => [uniqueIndex("vouchers_no_uq").on(t.voucherNo), index("vouchers_date_idx").on(t.date), uniqueIndex("vouchers_repeat_uq").on(t.repeatId, t.period)],
+);
+
+/** Rent, salaries and the like: set up once, booked by itself on the day each month. */
+export const repeatExpenses = pgTable("repeat_expenses", {
+  id: id(),
+  ledgerId: uuid()
+    .notNull()
+    .references(() => ledgers.id),
+  fromLedgerId: uuid()
+    .notNull()
+    .references(() => ledgers.id),
+  amountPaise: sealedInt().notNull(),
+  note: sealedText().notNull(),
+  dayOfMonth: integer().notNull(),
+  /** The next day it is due; it moves on as each one is booked, so a missed day is caught up and none is booked twice. */
+  nextDate: date({ mode: "string" }).notNull(),
+  isActive: boolean().notNull().default(true),
+  createdBy: text().notNull(),
+  /** Told each time it books. */
+  createdByUserId: uuid(),
+  createdAt: createdAt(),
+});
+
+export const voucherLines = pgTable(
+  "voucher_lines",
+  {
+    id: id(),
+    voucherId: uuid()
+      .notNull()
+      .references(() => vouchers.id, { onDelete: "cascade" }),
+    position: integer().notNull(),
+    kind: text().$type<AccountKind>().notNull(),
+    partyId: uuid().notNull(),
+    amountPaise: sealedInt().notNull(),
+  },
+  (t) => [index("voucher_lines_voucher_idx").on(t.voucherId)],
 );
