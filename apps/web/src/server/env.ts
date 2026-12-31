@@ -47,16 +47,15 @@ const schema = z.object({
   AWS_CLOUDFRONT_DOMAIN: optional,
   INTERAKT_API_KEY: optional,
   INTERAKT_WEBHOOK_SECRET: optional,
-  /** Text messages, through MSG91 (the same names as in kataria). Unset: msg91 when the key and template are set. */
+  /** Text messages, through MSG91 (the same names as in PrepDesk). Unset: msg91 when the key and template are set. */
   SMS_TRANSPORT: optional.pipe(z.enum(["msg91", "log"]).optional()),
-  PHONE_SMS_AUTHKEY: optional,
-  /** The DLT-approved Flow template, "Your ##var1## verification code is ##var2##". */
-  PHONE_SMS_TEMPLATE_ID: optional,
-  PHONE_SMS_SENDER: optional,
-  /** HTTPS only: the auth key travels in a header. */
-  PHONE_SMS_FLOW_URL: optional.pipe(z.url().startsWith("https://").optional()),
-  /** The name of the template variable that takes the code. */
-  PHONE_SMS_OTP_VAR: optional.pipe(z.string().regex(/^[A-Za-z0-9_]{1,30}$/).optional()),
+  MSG91_AUTH_KEY: optional,
+  /** The id of the DLT-approved Flow template: its first variable takes the business's name, its second the code. */
+  MSG91_OTP_SENDING_TEMPLATE: optional,
+  MSG91_CLIENT_NAME: optional,
+  /** The names of the template's two variables, `var1` and `var2` unless the template says otherwise. */
+  MSG91_VAR_CLIENT: optional.pipe(z.string().regex(/^[A-Za-z0-9_]{1,30}$/).optional()),
+  MSG91_VAR_OTP: optional.pipe(z.string().regex(/^[A-Za-z0-9_]{1,30}$/).optional()),
 });
 
 export type Env = z.infer<typeof schema>;

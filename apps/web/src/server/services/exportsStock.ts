@@ -2,8 +2,9 @@
  * The workbooks for purchases, stock, production and GST. The figures are the ones the Reports screen shows
  * (services/reportsStock.ts); only the sheets are laid out here.
  */
-import { BOUGHT_GROUP_LABELS, GST_STATES, formatDay, todayIso, type GstPurchase, type GstRateRow, type GstSale, type ReportQuery, type UnitKind } from "@hetal/core";
+import { BOUGHT_GROUP_LABELS, GST_STATES, formatDay, todayIso, type GstNote, type GstPurchase, type GstRateRow, type GstSale, type ReportQuery, type UnitKind } from "@hetal/core";
 import { generated, limited, onA3, tableSheet, type Built, type Column, type Doc, type Kind } from "./exportSheet";
+import { codesById } from "./itemCodes";
 import { parseRange } from "./reports";
 import { gstReport, productionReport, purchaseReport, receivedLines, salesRegister, stockReport } from "./reportsStock";
 
@@ -27,9 +28,12 @@ const perUnit = (unit: UnitKind) => (unit === "weight" ? "kg" : unit === "volume
 const place = (code: string) => (code ? `${code} ${GST_STATES[code] ?? ""}`.trim() : "");
 const TOTAL = { totals: [{ label: "Total" }] };
 
+/** A report row keyed `material:<id>` or `product:<id>`. */
+const codeOfKey = (codes: Map<string, string>, key: string) => codes.get(key.slice(key.indexOf(":") + 1)) ?? "";
+
 export async function purchasesBook({ book, business }: Doc, query: Record<string, string>): Promise<Built> {
   const { range, suffix, text } = period(query);
-  const [report, lines] = await Promise.all([purchaseReport(range), receivedLines(range)]);
+  const [report, lines, codes] = await Promise.all([purchaseReport(range), receivedLines(range), codesById()]);
   limited(lines);
   const heading = headings(business, text);
   const received = "Goods received, by the supplier's bill date.";
@@ -82,6 +86,7 @@ export async function purchasesBook({ book, business }: Doc, query: Record<strin
     "By item",
     heading("Purchases by item", `${received} Rates are per kg, litre or piece, before GST.`),
     [
+      { header: "Code", width: 10, value: (r) => codeOfKey(codes, r.key) },
       { header: "Item", width: 28, value: (r) => r.name },
       { header: "Type", width: 15, value: (r) => BOUGHT_GROUP_LABELS[r.group] },
       quantity<Item>("Quantity", (r) => r.qty),
@@ -122,7 +127,7 @@ export async function purchasesBook({ book, business }: Doc, query: Record<strin
 
 export async function stockValueBook({ book, business }: Doc, query: Record<string, string>): Promise<Built> {
   const { range, suffix, text } = period(query);
-  const report = await stockReport(range);
+  const [report, codes] = await Promise.all([stockReport(range), codesById()]);
   limited(report.items);
   limited(report.waste);
   const heading = headings(business, text);
@@ -134,6 +139,7 @@ export async function stockValueBook({ book, business }: Doc, query: Record<stri
     "Valuation",
     [business, `Stock valuation · end of ${formatDay(range.to)}`, `What was in stock, at what it cost (oldest first). ${generated()}`],
     [
+      { header: "Code", width: 10, value: (r) => codeOfKey(codes, r.key) },
       { header: "Item", width: 30, value: (r) => r.name },
       { header: "Type", width: 16, value: (r) => BOUGHT_GROUP_LABELS[r.section] },
       { header: "Group", width: 18, value: (r) => r.group },
@@ -149,6 +155,7 @@ export async function stockValueBook({ book, business }: Doc, query: Record<stri
     "Movement",
     heading("Stock movement", "Opening + in − used − sold − wasted + adjusted = closing. Values are at cost."),
     [
+      { header: "Code", width: 10, value: (r) => codeOfKey(codes, r.key) },
       { header: "Item", width: 28, value: (r) => r.name },
       { header: "Group", width: 16, value: (r) => r.group },
       quantity<Item>("Opening", (r) => r.openingQty),
@@ -193,7 +200,7 @@ export async function stockValueBook({ book, business }: Doc, query: Record<stri
 
 export async function batchesBook({ book, business }: Doc, query: Record<string, string>): Promise<Built> {
   const { range, suffix, text } = period(query);
-  const report = await productionReport(range);
+  const [report, codes] = await Promise.all([productionReport(range), codesById()]);
   limited(report.batches);
   const heading = headings(business, text);
 
@@ -227,6 +234,7 @@ export async function batchesBook({ book, business }: Doc, query: Record<string,
     "By item",
     heading("Production by item", "Cost per kg, litre or piece made."),
     [
+      { header: "Code", width: 10, value: (r) => codes.get(r.productId) ?? "" },
       { header: "Item", width: 28, value: (r) => r.name },
       { header: "Batches", width: 10, kind: "int", value: (r) => r.batches, sum: true },
       quantity<Sweet>("Made", (r) => r.madeQty),
@@ -246,6 +254,7 @@ export async function batchesBook({ book, business }: Doc, query: Record<string,
     "Materials used",
     heading("Materials used in production", "What the recipes planned and what actually went in."),
     [
+      { header: "Code", width: 10, value: (r) => codeOfKey(codes, r.key) },
       { header: "Material", width: 30, value: (r) => r.name },
       { header: "Group", width: 18, value: (r) => r.group },
       { header: "Batches", width: 10, kind: "int", value: (r) => r.batches },
@@ -320,7 +329,7 @@ export async function gstBook({ book, business, gstin }: Doc, query: Record<stri
   tableSheet<ByType>(
     book,
     "Sales by HSN",
-    [business, `Sales by HSN and rate · invoices dated ${text}`, `${mine} Voided invoices are left out. ${generated()}`],
+    [business, `Sales by HSN and rate · invoices dated ${text}`, `${mine} Voided invoices are left out and the period's credit notes are taken off. ${generated()}`],
     [{ header: "Sales", width: 10, value: (r) => (r.type === "gst" ? "B2B" : "Cash") }, ...rateColumns<ByType>()],
     report.sales.byRate,
     TOTAL,
@@ -371,7 +380,35 @@ export async function gstBook({ book, business, gstin }: Doc, query: Record<stri
   );
   onA3(book, "Purchases");
 
-  tableSheet<GstRateRow>(book, "Purchases by HSN", [business, `Purchases by HSN and rate · ${text}`, generated()], rateColumns<GstRateRow>(), report.purchases.byRate, TOTAL);
+  tableSheet<GstRateRow>(book, "Purchases by HSN", [business, `Purchases by HSN and rate · ${text}`, `The period's debit notes are taken off. ${generated()}`], rateColumns<GstRateRow>(), report.purchases.byRate, TOTAL);
+
+  // The notes themselves, a line for each rate, as the return asks.
+  type Noted = GstRateRow & { note: GstNote };
+  const noteLines = (notes: readonly GstNote[]): Noted[] => limited(notes.flatMap((note) => note.rates.map((rate) => ({ ...rate, note }))));
+  for (const [name, title, against, who, notes] of [
+    ["Credit notes", "Credit notes (sales returns)", "Against invoice", "Customer", report.sales.notes],
+    ["Debit notes", "Debit notes (purchase returns)", "Against bill", "Supplier", report.purchases.notes],
+  ] as const) {
+    tableSheet<Noted>(
+      book,
+      name,
+      [business, `${title} · ${text}`, `${mine} A line for each rate. Already taken off the sheet by HSN. ${generated()}`],
+      [
+        { header: "Note no", width: 16, value: (l) => l.note.noteNo },
+        { header: "Date", width: 13, kind: "date", value: (l) => l.note.date },
+        { header: against, width: 18, value: (l) => l.note.againstNo },
+        { header: who, width: 28, value: (l) => l.note.name },
+        { header: "GSTIN", width: 18, value: (l) => l.note.gstin },
+        { header: "Place of supply", width: 18, value: (l) => place(l.note.stateCode) },
+        ...(name === "Credit notes" ? [{ header: "Type", width: 9, value: (l: Noted) => (l.note.type === "gst" ? "B2B" : "Cash") }] : []),
+        ...rateColumns<Noted>(),
+        money<Noted>("Note value", (l) => l.note.totalPaise, false, 15),
+      ],
+      noteLines(notes),
+      TOTAL,
+    );
+    onA3(book, name);
+  }
   // The first sheet's rows, as for every workbook.
   return { suffix, rows: report.sales.byRate.length };
 }

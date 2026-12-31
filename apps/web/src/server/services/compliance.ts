@@ -4,7 +4,9 @@
  * portalPayloads and record the answers through `withIrn` and `withEway`. A cancelled invoice keeps its record.
  */
 import {
+  DELIVERY_LINE,
   GST_STATES,
+  billTax,
   cityIn,
   einvoiceApplies,
   ewaySuggested,
@@ -14,8 +16,10 @@ import {
   portalWarning,
   readSignedQr,
   todayIso,
+  type Bill,
   type Catalogue,
   type Compliance,
+  type CreditNoteRecord,
   type ComplianceDetails,
   type InvoiceCompliance,
   type InvoiceSnapshot,
@@ -25,14 +29,15 @@ import {
   type PortalImport,
   type PortalQueue,
   type PortalRow,
+  type ReturnLine,
   type Settings,
   type complianceActionSchema,
 } from "@hetal/core";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
+import { and, asc, between, desc, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 import type { z } from "zod";
 import { encryptId } from "../crypto/idParam";
 import { db, type Executor, type Tx } from "../db/client";
-import { invoices, orderEvents, orders } from "../db/schema";
+import { invoices, orderEvents, orders, salesReturns } from "../db/schema";
 import { AppError, conflict, invalid, notFound } from "../http/errors";
 import { changed, notice } from "../realtime";
 import { audit, diff, type By, type FieldSpec } from "./audit";
@@ -44,6 +49,7 @@ import { getSettings } from "./settings";
 import { endOfDay, startOfDay } from "./util";
 
 type InvoiceRow = typeof invoices.$inferSelect;
+type NoteRow = typeof salesReturns.$inferSelect;
 type OrderRow = typeof orders.$inferSelect;
 type Seller = PortalInvoice["seller"];
 type Action = z.output<typeof complianceActionSchema>;
@@ -131,6 +137,85 @@ async function viewOf(invoice: InvoiceRow, order: OrderRow, shop: Shop): Promise
   };
 }
 
+/* ---------------------------------------------------------------- credit notes, which name their invoice */
+
+/** A note's lines as the bill the portal file is built from. It has no discount of its own: the lines are already net. */
+function noteBill(lines: readonly ReturnLine[], interState: boolean): Bill {
+  const billed = lines.map((l) => {
+    const { amountPaise, gstRate, qty, ratePaise } = l;
+    return { title: l.name, detail: l.detail ?? "", hsn: l.hsn, gstRate, boxes: qty, ratePaise, amountPaise, discountPaise: 0, ...billTax(amountPaise, gstRate, interState), totalPaise: amountPaise };
+  });
+  const total = (of: (line: (typeof billed)[number]) => number) => billed.reduce((sum, line) => sum + of(line), 0);
+  // The delivery charge is a service, not goods: the portal wants it apart, as on the invoice.
+  const fee = lines.findIndex((l) => l.lineId === DELIVERY_LINE);
+  const delivery = billed[fee] ?? null;
+  const [cgstPaise, sgstPaise, igstPaise] = [total((l) => l.cgstPaise), total((l) => l.sgstPaise), total((l) => l.igstPaise)];
+  return {
+    lines: billed.filter((_, i) => i !== fee),
+    delivery,
+    itemsPaise: total((l) => l.totalPaise) - (delivery?.totalPaise ?? 0),
+    discountPaise: 0,
+    taxablePaise: total((l) => l.taxablePaise),
+    cgstPaise,
+    sgstPaise,
+    igstPaise,
+    taxPaise: cgstPaise + sgstPaise + igstPaise,
+    totalPaise: total((l) => l.totalPaise),
+    interState,
+    // The portal file takes the lines and the totals only.
+    summary: [],
+  };
+}
+
+const recordOf = (invoice: InvoiceRow, returnNo: string): CreditNoteRecord => invoice.compliance?.creditNotes?.[returnNo] ?? {};
+const withNote = (c: Compliance, returnNo: string, record: CreditNoteRecord): Compliance => ({ ...c, creditNotes: { ...c.creditNotes, [returnNo]: record } });
+
+/** The note as a portal document. It goes out to the invoice's buyer; nothing is sent to a delivery address. */
+function noteInput(note: NoteRow, invoice: InvoiceRow, snapshot: InvoiceSnapshot, seller: Seller, details: ComplianceDetails): PortalInvoice {
+  return {
+    invoiceNo: note.returnNo,
+    at: note.createdAt,
+    buyer: snapshot.buyer,
+    bill: noteBill(note.lines, snapshot.buyer.stateCode !== snapshot.seller.stateCode),
+    seller,
+    details: { ...details, shipTo: null },
+    against: { invoiceNo: invoice.invoiceNo, at: invoice.createdAt },
+  };
+}
+
+async function noteViewOf(note: NoteRow, invoice: InvoiceRow, order: OrderRow, shop: Shop): Promise<InvoiceCompliance> {
+  const snapshot = await snapshotOf(invoice.snapshot, order.orderNo, shop);
+  const record = recordOf(invoice, note.returnNo);
+  // The same record in the shape an invoice keeps, so the same rules say where it stands.
+  const kept: Compliance = { einvoice: record.einvoice, sent: record.sent ? { einvoice: record.sent } : undefined };
+  const states = portalStates(kept, { einvoice: einvoiceApplies(shop.settings.einvoiceEnabled, snapshot.buyer.type), eway: false });
+  const seller = sellerOf(snapshot, shop.settings);
+  const details = invoice.compliance?.details ?? prefill(snapshot, order, seller);
+  return {
+    invoiceId: note.id,
+    invoiceNo: note.returnNo,
+    against: invoice.invoiceNo,
+    at: note.createdAt.toISOString(),
+    voidedAt: null,
+    orderNo: order.orderNo,
+    ref: encryptId(order.id),
+    channel: order.channel as InvoiceCompliance["channel"],
+    source: order.source as InvoiceCompliance["source"],
+    buyer: snapshot.buyer.type === "gst" ? snapshot.buyer.company : snapshot.buyer.name,
+    gstin: snapshot.buyer.gstin,
+    totalPaise: note.totalPaise,
+    ...states,
+    onPortal: onPortal(kept),
+    einvoiceProblems: states.einvoice === "waiting" ? einvoiceJson(noteInput(note, invoice, snapshot, seller, details)).problems : [],
+    ewayProblems: [],
+    details,
+    detailsSaved: Boolean(invoice.compliance?.details),
+    stateCode: snapshot.buyer.stateCode,
+    einvoiceRecord: record.einvoice ?? null,
+    ewayRecord: null,
+  };
+}
+
 const rowOf = ({ details: _d, detailsSaved: _s, stateCode: _c, einvoiceRecord: _i, ewayRecord: _e, ...row }: InvoiceCompliance): PortalRow => row;
 
 const joined = () => db().select({ invoice: invoices, order: orders }).from(invoices).innerJoin(orders, eq(invoices.orderId, orders.id));
@@ -153,12 +238,20 @@ export async function orderCompliance(orderId: string): Promise<OrderCompliance>
   const rows = await joined().where(eq(invoices.orderId, orderId)).orderBy(desc(invoices.createdAt));
   const shown = rows.filter(({ invoice: i }) => !i.voidedAt || i.compliance?.einvoice || i.compliance?.eway || i.compliance?.sent);
   shown.sort((a, z) => Number(Boolean(a.invoice.voidedAt)) - Number(Boolean(z.invoice.voidedAt)));
+  const notes = await db().select().from(salesReturns).where(eq(salesReturns.orderId, orderId)).orderBy(desc(salesReturns.createdAt));
+  const credit = await Promise.all(
+    notes.flatMap((note) => {
+      const found = rows.find((r) => r.invoice.invoiceNo === note.invoiceNo);
+      return found ? [noteViewOf(note, found.invoice, found.order, shop)] : [];
+    }),
+  );
   return {
     einvoiceEnabled: shop.settings.einvoiceEnabled,
     ewayThresholdPaise: shop.settings.ewayThresholdPaise,
     lastVehicle: await lastVehicle(),
     shopPincode: shop.settings.pincode || pincodeIn(shop.settings.address),
     invoices: await Promise.all(shown.map((r) => viewOf(r.invoice, r.order, shop))),
+    creditNotes: credit.filter((n) => n.einvoice !== "not_needed" || n.onPortal.length),
   };
 }
 
@@ -172,10 +265,19 @@ export async function portalQueue(range: { from: string; to: string }): Promise<
     .where(and(isNotNull(invoices.voidedAt), isNotNull(invoices.compliance)))
     .orderBy(asc(invoices.createdAt));
   const rows = (list: typeof live) => Promise.all(list.map(async (r) => rowOf(await viewOf(r.invoice, r.order, shop))));
+  // Credit notes given in the period.
+  const notes = await db()
+    .select({ note: salesReturns, invoice: invoices, order: orders })
+    .from(salesReturns)
+    .innerJoin(invoices, eq(invoices.invoiceNo, salesReturns.invoiceNo))
+    .innerJoin(orders, eq(orders.id, salesReturns.orderId))
+    .where(between(salesReturns.date, range.from, range.to))
+    .orderBy(asc(salesReturns.createdAt));
+  const credit = await Promise.all(notes.map(async (r) => rowOf(await noteViewOf(r.note, r.invoice, r.order, shop))));
   return {
     einvoiceEnabled: shop.settings.einvoiceEnabled,
     ewayThresholdPaise: shop.settings.ewayThresholdPaise,
-    waiting: (await rows(live)).filter((r) => r.einvoice === "waiting" || r.eway === "waiting"),
+    waiting: [...(await rows(live)), ...credit].filter((r) => r.einvoice === "waiting" || r.eway === "waiting"),
     toCancel: await rows(cancelled.filter((r) => onPortal(r.invoice.compliance).length)),
   };
 }
@@ -206,9 +308,9 @@ const DETAIL_FIELDS: Record<keyof ComplianceDetails, FieldSpec> = {
 };
 
 /** The same IRN again fills in what was missing, most often the signed QR. */
-function withIrn(c: Compliance, next: { irn: string; ackNo: string; ackDate: string; signedQr: string }, by: string): Compliance {
+function withIrn(c: Compliance, next: { irn: string; ackNo: string; ackDate: string; signedQr: string }, by: string, what = "invoice"): Compliance {
   const old = c.einvoice;
-  if (old && !old.cancelled && old.irn !== next.irn) throw conflict("This invoice already has another IRN. Mark that one cancelled first.");
+  if (old && !old.cancelled && old.irn !== next.irn) throw conflict(`This ${what} already has another IRN. Mark that one cancelled first.`);
   if (old?.cancelled && old.irn === next.irn) throw conflict("That IRN is marked as cancelled");
   const same = old?.irn === next.irn ? old : undefined;
   return {
@@ -252,8 +354,52 @@ async function locked(tx: Tx, invoiceId: string): Promise<{ invoice: InvoiceRow;
   return { invoice, order: order! };
 }
 
+/** The same actions on a credit note. Its portal details are its invoice's: the buyer is the same. */
+async function actOnNote(tx: Tx, orderId: string, note: NoteRow, action: Action, user: By): Promise<void> {
+  const [parent] = await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.invoiceNo, note.invoiceNo));
+  if (!parent || note.orderId !== orderId) throw notFound("That credit note");
+  const { invoice, order } = await locked(tx, parent.id);
+  const c: Compliance = invoice.compliance ?? {};
+  const record = recordOf(invoice, note.returnNo);
+  const entry = { module: moduleOf(order), recordId: order.id, label: note.returnNo } as const;
+  const keep = (next: CreditNoteRecord) => save(tx, invoice.id, withNote(c, note.returnNo, next));
+
+  if (action.action === "details") {
+    const changes = diff(c.details ?? null, action.details, DETAIL_FIELDS);
+    await save(tx, invoice.id, { ...c, details: action.details });
+    if (changes.length) await audit(tx, user, { ...entry, action: "Portal details saved", changes });
+  } else if (action.action === "irn") {
+    const snapshot = await snapshotOf(invoice.snapshot, order.orderNo);
+    if (snapshot.buyer.type !== "gst") throw invalid("Only a credit note to a business is registered");
+    if (action.signedQr) {
+      const qr = readSignedQr(action.signedQr);
+      const message = !qr ? "That is not the signed QR text of an e-invoice" : qr.docNo !== note.returnNo ? `That QR belongs to ${qr.docNo}` : qr.irn !== action.irn ? "That QR carries a different IRN" : "";
+      if (message) throw invalid(message, { signedQr: message });
+    }
+    const next = withIrn({ einvoice: record.einvoice }, action, user.name, "credit note");
+    await keep({ ...record, einvoice: next.einvoice });
+    await audit(tx, user, { ...entry, action: "IRN recorded", changes: irnChanges(next) });
+  } else if (action.action === "eway") {
+    throw invalid("A credit note has no e-way bill");
+  } else {
+    const changes = [{ field: "Note", from: "", to: action.note }];
+    if (action.which === "file") {
+      if (!record.sent) throw conflict("There is no downloaded file to clear");
+      await keep({ einvoice: record.einvoice });
+      await audit(tx, user, { ...entry, action: "Marked as not on the portal", changes });
+      return;
+    }
+    if (action.which !== "einvoice" || !record.einvoice || record.einvoice.cancelled) throw conflict("There is no IRN standing on this credit note");
+    await keep({ ...record, einvoice: { ...record.einvoice, cancelled: { at: new Date().toISOString(), by: user.name, how: "portal", note: action.note } } });
+    await audit(tx, user, { ...entry, action: "IRN marked cancelled on the portal", changes });
+  }
+}
+
 export async function actOnCompliance(orderId: string, action: Action, user: By): Promise<OrderCompliance> {
   await db().transaction(async (tx) => {
+    // The id is an invoice's, or a credit note's.
+    const [credit] = await tx.select().from(salesReturns).where(eq(salesReturns.id, action.invoiceId));
+    if (credit) return actOnNote(tx, orderId, credit, action, user);
     const { invoice, order } = await locked(tx, action.invoiceId);
     if (order.id !== orderId) throw notFound("That invoice");
     const c: Compliance = invoice.compliance ?? {};
@@ -336,8 +482,16 @@ export async function portalFile(kind: PortalFileKind, invoiceIds: string[], use
   const file = await db().transaction(async (tx): Promise<PortalFile> => {
     const shop = await shopOf(tx);
     const rows = await tx.select().from(invoices).where(inArray(invoices.id, invoiceIds)).orderBy(asc(invoices.createdAt)).for("update");
-    if (!rows.length) throw notFound("That invoice");
-    const found = await tx.select().from(orders).where(inArray(orders.id, rows.map((r) => r.orderId)));
+    const notes = await tx.select().from(salesReturns).where(inArray(salesReturns.id, invoiceIds)).orderBy(asc(salesReturns.createdAt));
+    const parents = notes.length ? await tx.select().from(invoices).where(inArray(invoices.invoiceNo, notes.map((n) => n.invoiceNo))).for("update") : [];
+    if (!rows.length && !notes.length) throw notFound("That invoice");
+    const found = await tx.select().from(orders).where(inArray(orders.id, [...rows, ...notes].map((r) => r.orderId)));
+    // What each invoice keeps, as it is added to: an invoice and its credit notes can go into one file.
+    const latest = new Map<string, Compliance>([...rows, ...parents].map((r) => [r.id, r.compliance ?? {}]));
+    const keep = async (id: string, next: Compliance) => {
+      latest.set(id, next);
+      await save(tx, id, next);
+    };
     const byId = new Map(found.map((o) => [o.id, o]));
     const entries: Record<string, unknown>[] = [];
     const included: string[] = [];
@@ -345,7 +499,7 @@ export async function portalFile(kind: PortalFileKind, invoiceIds: string[], use
 
     for (const invoice of rows) {
       const order = byId.get(invoice.orderId)!;
-      const c = invoice.compliance ?? {};
+      const c = latest.get(invoice.id)!;
       const snapshot = await snapshotOf(invoice.snapshot, order.orderNo, shop);
       const seller = sellerOf(snapshot, shop.settings);
       const details = c.details ?? prefill(snapshot, order, seller);
@@ -360,14 +514,45 @@ export async function portalFile(kind: PortalFileKind, invoiceIds: string[], use
       included.push(invoice.invoiceNo);
       const sent = { ...c.sent, [kind === "einvoice" ? "einvoice" : "eway"]: new Date().toISOString() };
       // What went into the file is kept with the invoice.
-      await save(tx, invoice.id, { ...c, details, sent });
+      await keep(invoice.id, { ...c, details, sent });
       await audit(tx, user, { module: moduleOf(order), recordId: order.id, label: invoice.invoiceNo, action: kind === "einvoice" ? "E-invoice file downloaded" : "E-way bill file downloaded" });
+    }
+
+    for (const note of notes) {
+      const invoice = parents.find((i) => i.invoiceNo === note.invoiceNo);
+      if (!invoice) {
+        skipped.push({ invoiceNo: note.returnNo, problems: ["Its invoice was not found."] });
+        continue;
+      }
+      const order = byId.get(note.orderId)!;
+      const c = latest.get(invoice.id)!;
+      const record = c.creditNotes?.[note.returnNo] ?? {};
+      const snapshot = await snapshotOf(invoice.snapshot, order.orderNo, shop);
+      const seller = sellerOf(snapshot, shop.settings);
+      const details = c.details ?? prefill(snapshot, order, seller);
+      const no =
+        kind !== "einvoice"
+          ? "A credit note has no e-way bill."
+          : record.einvoice
+            ? record.einvoice.cancelled
+              ? "Its IRN was cancelled, and the portal does not take the same number again."
+              : "It already has an IRN."
+            : "";
+      const built = no ? null : einvoiceJson(noteInput(note, invoice, snapshot, seller, details));
+      if (!built || built.problems.length) {
+        skipped.push({ invoiceNo: note.returnNo, problems: built ? built.problems : [no] });
+        continue;
+      }
+      entries.push(built.json);
+      included.push(note.returnNo);
+      await keep(invoice.id, withNote({ ...c, details }, note.returnNo, { ...record, sent: new Date().toISOString() }));
+      await audit(tx, user, { module: moduleOf(order), recordId: order.id, label: note.returnNo, action: "E-invoice file downloaded" });
     }
 
     if (!entries.length) return { fileName: "", content: "", count: 0, skipped };
     const content = JSON.stringify(kind === "eway" ? { version: EWAY_VERSION, billLists: entries } : entries, null, 1);
     if (Buffer.byteLength(content) > MAX_FILE_BYTES) throw invalid("Choose fewer invoices: the portal takes files up to 2 MB");
-    const name = included.length === 1 ? included[0]!.replace(/[^A-Za-z0-9-]+/g, "-") : `${todayIso()}-${included.length}-invoices`;
+    const name = included.length === 1 ? included[0]!.replace(/[^A-Za-z0-9-]+/g, "-") : `${todayIso()}-${included.length}-${notes.length ? "documents" : "invoices"}`;
     return { fileName: `${FILE_PREFIX[kind]}-${name}.json`, content, count: entries.length, skipped };
   });
   if (file.count) changed("orders");
@@ -446,6 +631,20 @@ function answersIn(value: unknown, out: PortalAnswer[] = [], depth = 0): PortalA
   return out;
 }
 
+/** An answer whose number is not an invoice's: a credit note's. */
+async function readForNote(tx: Tx, a: PortalAnswer, user: By, result: PortalImport, skip: (why: string) => unknown): Promise<void> {
+  const [note] = await tx.select().from(salesReturns).where(eq(salesReturns.returnNo, a.docNo));
+  if (!note) return void skip("there is no such invoice or credit note here");
+  const [invoice] = await tx.select().from(invoices).where(eq(invoices.invoiceNo, note.invoiceNo)).for("update");
+  if (!invoice || invoice.type !== "gst") return void skip("it is not against a GST invoice to a business");
+  const [order] = await tx.select().from(orders).where(eq(orders.id, invoice.orderId));
+  const record = recordOf(invoice, note.returnNo);
+  const next = withIrn({ einvoice: record.einvoice }, a, user.name, "credit note");
+  await save(tx, invoice.id, withNote(invoice.compliance ?? {}, note.returnNo, { ...record, einvoice: next.einvoice }));
+  await audit(tx, user, { module: moduleOf(order!), recordId: order!.id, label: note.returnNo, action: "Portal file read", changes: irnChanges(next) });
+  result.recorded.push(note.returnNo);
+}
+
 export async function importPortalResult(content: string, user: By): Promise<PortalImport> {
   let parsed: unknown;
   try {
@@ -467,7 +666,7 @@ export async function importPortalResult(content: string, user: By): Promise<Por
       try {
         await db().transaction(async (tx) => {
           const [invoice] = await tx.select().from(invoices).where(eq(invoices.invoiceNo, a.docNo)).for("update");
-          if (!invoice) return void skip("there is no such invoice here");
+          if (!invoice) return void (await readForNote(tx, a, user, result, skip));
           if (invoice.type !== "gst") return void skip("it is not a GST invoice to a business");
           const [order] = await tx.select().from(orders).where(eq(orders.id, invoice.orderId));
           const before = invoice.compliance ?? {};

@@ -1,26 +1,29 @@
 /**
- * Offers (percent or rupees off each box, between two dates) and the one-off discounts given on single orders. An offer
- * is never deleted, only switched off. What it has done is read from the order lines that carry it; items and amounts
- * are encrypted, so they are added up here.
+ * Offers (percent or rupees off each box, between two dates, with or without a coupon code) and the one-off discounts
+ * given on single orders. An offer is never deleted, only switched off. What it has done is read from the order lines
+ * that carry it; items, amounts and codes are encrypted, so they are added up and compared here.
  */
 import {
   CATEGORY_LABELS,
   formatDay,
   formatMoney,
+  offerApplies,
   offerSavings,
+  todayIso,
   totalBoxes,
   type Catalogue,
   type ManualDiscountRow,
   type Offer,
   type OfferDetail,
   type OfferRow,
+  type OrderLine,
   type PricedLine,
   type offerSchema,
 } from "@hetal/core";
-import { and, asc, between, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { and, asc, between, desc, eq, gte, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { encryptId } from "../crypto/idParam";
-import { db } from "../db/client";
+import { db, type Executor, type Tx } from "../db/client";
 import { offers, orderEvents, orders } from "../db/schema";
 import { invalid, notFound } from "../http/errors";
 import { changed } from "../realtime";
@@ -98,6 +101,7 @@ const day = (value: unknown) => (typeof value === "string" && value ? formatDay(
 
 const OFFER_FIELDS: Record<string, FieldSpec> = {
   name: { label: "Name" },
+  code: { label: "Coupon code" },
   discount: { label: "Discount" },
   appliesTo: { label: "Applies to" },
   startsOn: { label: "Starts", show: day },
@@ -108,6 +112,7 @@ const OFFER_FIELDS: Record<string, FieldSpec> = {
 /** The offer as its history describes it: in words, not ids and paise. */
 const inWords = (offer: Offer, catalogue: Catalogue) => ({
   name: offer.name,
+  code: offer.code ?? "",
   discount: offer.kind === "percent" ? `${offer.value}% off` : `${formatMoney(offer.value)} off each box`,
   appliesTo: targetName(offer, catalogue),
   startsOn: offer.startsOn,
@@ -121,6 +126,7 @@ function valuesOf(input: OfferValues, catalogue: Catalogue) {
   if (input.scope === "box" && !catalogue.boxTypes.some((b) => b.id === input.targetId)) throw invalid("Choose the box", { targetId: "Choose the box" });
   return {
     name: input.name,
+    code: input.code || null,
     kind: input.kind,
     value: input.value,
     scope: input.scope,
@@ -132,10 +138,24 @@ function valuesOf(input: OfferValues, catalogue: Catalogue) {
   };
 }
 
+/** A code is for one offer at a time, among those switched on and not over. */
+async function assertCodeFree(tx: Tx, values: { code: string | null; isActive: boolean }, own?: string): Promise<void> {
+  if (!values.code || !values.isActive) return;
+  // Held until the offer is saved, so two cannot take one code at once.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext('offer-code'))`);
+  const live = await tx
+    .select()
+    .from(offers)
+    .where(and(eq(offers.isActive, true), gte(offers.endsOn, todayIso())));
+  const taken = live.find((o) => o.id !== own && o.code?.toUpperCase() === values.code);
+  if (taken) throw invalid(`Coupon ${values.code} is already used by ${taken.name}`, { code: "Already used by another offer" });
+}
+
 export async function createOffer(input: OfferValues, by: By): Promise<OfferRow> {
   const catalogue = await getCatalogue();
   const values = valuesOf(input, catalogue);
   const offer = await db().transaction(async (tx) => {
+    await assertCodeFree(tx, values);
     const [created] = await tx
       .insert(offers)
       .values({ ...values, createdBy: by.name })
@@ -155,6 +175,7 @@ export async function updateOffer(id: string, input: OfferValues, by: By): Promi
   const offer = await db().transaction(async (tx) => {
     const [before] = await tx.select().from(offers).where(eq(offers.id, id)).for("update");
     if (!before) throw notFound("That offer");
+    await assertCodeFree(tx, values, id);
     const [after] = await tx.update(offers).set(values).where(eq(offers.id, id)).returning();
     const saved = toOffer(after!);
     const changes = diff(inWords(toOffer(before), catalogue), inWords(saved, catalogue), OFFER_FIELDS);
@@ -166,6 +187,31 @@ export async function updateOffer(id: string, input: OfferValues, by: By): Promi
   });
   changed("catalogue");
   return toRow(offer, catalogue, (await usage()).get(id));
+}
+
+/* ---------------------------------------------------------------- coupons */
+
+const refused = (message: string) => invalid(message, { coupon: message });
+
+/** The running offer a typed code stands for, else why it cannot be used. `code` is in capitals. */
+export async function couponOffer(code: string, executor: Executor = db()): Promise<Offer> {
+  const named = (await executor.select().from(offers).orderBy(asc(offers.createdAt))).map(toOffer).filter((o) => o.code === code);
+  if (!named.length) throw refused(`There is no coupon ${code}`);
+  const today = todayIso();
+  const running = named.find((o) => o.isActive && o.startsOn <= today && o.endsOn >= today);
+  if (running) return running;
+  const live = named.filter((o) => o.isActive);
+  const coming = live.filter((o) => o.startsOn > today).sort((a, b) => a.startsOn.localeCompare(b.startsOn))[0];
+  if (coming) throw refused(`Coupon ${code} starts on ${formatDay(coming.startsOn)}`);
+  const ended = live.sort((a, b) => b.endsOn.localeCompare(a.endsOn))[0];
+  throw refused(ended ? `Coupon ${code} ended on ${formatDay(ended.endsOn)}` : `Coupon ${code} is switched off`);
+}
+
+/** Also refuses a code that touches nothing on these lines, so nobody takes it to have been used. */
+export async function checkCoupon(code: string, lines: readonly OrderLine[], catalogue: Catalogue, executor: Executor = db()): Promise<void> {
+  if (!code) return;
+  const offer = await couponOffer(code, executor);
+  if (!lines.some((l) => !l.complimentary && !l.ownPricePaise && offerApplies(offer, l, catalogue))) throw refused(`Coupon ${code} does not apply to anything here`);
 }
 
 /* -------------------------------------------------------- manual discounts */

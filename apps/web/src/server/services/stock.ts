@@ -49,7 +49,7 @@ export interface Receipt extends ItemKey {
   qty: number;
   /** What the whole quantity cost. */
   costPaise: number;
-  reason: Extract<StockReason, "opening" | "purchase" | "made" | "adjusted">;
+  reason: Extract<StockReason, "opening" | "purchase" | "made" | "adjusted" | "returned">;
   ref: StockRef;
   byName: string;
   expiresOn?: string | null;
@@ -133,7 +133,7 @@ export async function withdrawLot(tx: Tx, lot: Lot, reason: "purchase" | "made",
 
 export interface Issue extends ItemKey {
   qty: number;
-  reason: Extract<StockReason, "used" | "sold" | "packed" | "adjusted" | "wasted">;
+  reason: Extract<StockReason, "used" | "sold" | "packed" | "adjusted" | "wasted" | "sent_back">;
   ref: StockRef;
   byName: string;
   note?: string;
@@ -222,6 +222,41 @@ export async function putBack(tx: Tx, refType: StockRef["type"], refId: string, 
   for (const item of items) await makeGood(tx, item, byName);
 }
 
+/**
+ * Puts some of one item back into the batches a reference took it from, the latest taken first: part of an order coming
+ * back. Answers with how much went back, which is less than asked when the reference never took that much.
+ */
+export async function putBackSome(tx: Tx, ref: { type: StockRef["type"]; id: string; label: string }, item: ItemKey, qty: number, byName: string, note = ""): Promise<number> {
+  await lockItem(tx, item);
+  const moves = await tx
+    .select()
+    .from(stockMoves)
+    .where(and(eq(stockMoves.refType, ref.type), eq(stockMoves.refId, ref.id), eq(stockMoves.kind, item.kind), eq(stockMoves.itemId, item.itemId)))
+    .orderBy(asc(stockMoves.at), asc(stockMoves.id));
+  const net = new Map<string, { qty: number; cost: number }>();
+  for (const m of moves) {
+    const sum = net.get(m.lotId) ?? { qty: 0, cost: 0 };
+    sum.qty += m.qty;
+    sum.cost += m.costPaise;
+    net.set(m.lotId, sum);
+  }
+  let left = qty;
+  for (const [lotId, taken] of [...net].reverse()) {
+    const out = -taken.qty;
+    if (left <= 0) break;
+    if (out <= 0) continue;
+    const back = Math.min(left, out);
+    const cost = back === out ? -taken.cost : Math.round((-taken.cost * back) / out);
+    const [lot] = await tx.select().from(stockLots).where(eq(stockLots.id, lotId));
+    if (!lot) continue;
+    await setLot(tx, lot, lot.qtyLeft + back, lot.costLeftPaise + cost);
+    await tx.insert(stockMoves).values({ kind: item.kind, itemId: item.itemId, lotId, qty: back, costPaise: cost, reason: "returned", refType: ref.type, refId: ref.id, refLabel: ref.label, note, byName });
+    left -= back;
+  }
+  await makeGood(tx, item, byName);
+  return qty - left;
+}
+
 /* ---------------------------------------------------------------- reading */
 
 export interface Level {
@@ -284,12 +319,12 @@ export function estimateCost(level: Level, qty: number): { costPaise: number; sh
 /** Every material and catalogue item with what is in stock: for pickers and stock tables. */
 export async function stockItems(executor: Executor = db()): Promise<StockItem[]> {
   const [mats, sweets, levels] = await Promise.all([executor.select().from(materials), executor.select().from(products), stockLevels(executor)]);
-  const item = (kind: StockKind, itemId: string, name: string, unit: UnitKind, group: string, minQty: number | null, isActive: boolean): StockItem => {
+  const item = (kind: StockKind, itemId: string, code: string | null, name: string, unit: UnitKind, group: string, minQty: number | null, isActive: boolean): StockItem => {
     const level = levelOf(levels, { kind, itemId });
-    return { kind, itemId, name, unit, group, onHandQty: level.qty, minQty, ratePaise: Math.round(level.unitCost * BASE_PER_UNIT[unit]), isActive };
+    return { kind, itemId, code: code ?? "", name, unit, group, onHandQty: level.qty, minQty, ratePaise: Math.round(level.unitCost * BASE_PER_UNIT[unit]), isActive };
   };
   return [
-    ...mats.map((m) => item("material", m.id, m.name, m.unit, MATERIAL_KIND_LABELS[m.kind], m.minQty, m.isActive)),
-    ...sweets.map((p) => item("product", p.id, p.name, stockUnit(p), CATEGORY_LABELS[p.category as Category] ?? p.category, p.minStockQty, p.isActive)),
+    ...mats.map((m) => item("material", m.id, m.code, m.name, m.unit, MATERIAL_KIND_LABELS[m.kind], m.minQty, m.isActive)),
+    ...sweets.map((p) => item("product", p.id, p.code, p.name, stockUnit(p), CATEGORY_LABELS[p.category as Category] ?? p.category, p.minStockQty, p.isActive)),
   ].sort((a, b) => a.name.localeCompare(b.name));
 }

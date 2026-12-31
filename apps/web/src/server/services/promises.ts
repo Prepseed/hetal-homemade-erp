@@ -3,7 +3,7 @@
  * change lands in the order's trail, and money that covers a commitment closes it as kept. Amounts are encrypted, so
  * they are added up here.
  */
-import { formatDay, formatMoney, timeLabel, todayIso, type PaymentPromise, type PromiseStatus, type promiseSchema, type promiseUpdateSchema } from "@hetal/core";
+import { CREDIT_NOTE, formatDay, formatMoney, timeLabel, todayIso, type PaymentPromise, type PromiseStatus, type promiseSchema, type promiseUpdateSchema } from "@hetal/core";
 import { and, asc, eq, inArray, lte, ne, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthUser } from "../auth/sessions";
@@ -175,7 +175,7 @@ export async function settlePromises(tx: Tx, order: { id: string; totalPaise: nu
     .from(paymentPromises)
     .where(and(eq(paymentPromises.orderId, order.id), inArray(paymentPromises.status, ["open", "kept"])));
   if (!list.some((p) => p.status === "open")) return;
-  const received = (await tx.select({ amountPaise: payments.amountPaise, at: payments.createdAt }).from(payments).where(eq(payments.orderId, order.id)).orderBy(asc(payments.createdAt))).map((p) => ({
+  const received = (await tx.select({ amountPaise: payments.amountPaise, at: payments.createdAt }).from(payments).where(and(eq(payments.orderId, order.id), ne(payments.method, CREDIT_NOTE))).orderBy(asc(payments.createdAt))).map((p) => ({
     at: p.at,
     left: p.amountPaise,
   }));

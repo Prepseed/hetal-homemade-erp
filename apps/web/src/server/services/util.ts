@@ -1,4 +1,4 @@
-import { TIME_ZONE } from "@hetal/core";
+import { TIME_ZONE, type VoucherType } from "@hetal/core";
 import { sql } from "drizzle-orm";
 import type { Tx } from "../db/client";
 import { counters } from "../db/schema";
@@ -9,7 +9,7 @@ export function isUniqueViolation(err: unknown): boolean {
 }
 
 /** Next number of a series. The row stays locked until the transaction ends, so no number is skipped or repeated. */
-export async function nextNumber(tx: Tx, name: "order" | "invoice" | "bill" | "purchase" | "production", start: number): Promise<number> {
+export async function nextNumber(tx: Tx, name: "order" | "invoice" | "bill" | "purchase" | "production" | "credit_note" | "debit_note" | `voucher_${VoucherType}`, start: number): Promise<number> {
   const [row] = await tx
     .insert(counters)
     .values({ name, value: start })

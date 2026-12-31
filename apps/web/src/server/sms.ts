@@ -1,12 +1,12 @@
 /**
- * One-time codes by text message, through MSG91's Flow API (as kataria sends them). The code is made and checked here;
- * MSG91 only delivers it. Without its key, a development machine prints the code in the server's terminal instead, and
- * a production server sends nothing and says so.
+ * One-time codes by text message, through MSG91's Flow API, sent the way PrepDesk sends them. The code is made and
+ * checked here; MSG91 only delivers it. Without its key, a development machine prints the code in the server's terminal
+ * instead, and a production server sends nothing and says so.
  */
 import { env } from "./env";
 import { AppError } from "./http/errors";
 
-const FLOW_URL = "https://control.msg91.com/api/v5/flow/";
+const FLOW_URL = "https://control.msg91.com/api/v5/flow";
 /** What the message calls us. A DLT template variable holds 30 characters at most. */
 const APP_NAME = "Hetal Homemade";
 
@@ -14,7 +14,7 @@ const APP_NAME = "Hetal Homemade";
 export function smsMode(): "msg91" | "log" | null {
   const e = env();
   if (e.SMS_TRANSPORT === "log") return "log";
-  if (e.PHONE_SMS_AUTHKEY && e.PHONE_SMS_TEMPLATE_ID) return "msg91";
+  if (e.MSG91_AUTH_KEY && e.MSG91_OTP_SENDING_TEMPLATE) return "msg91";
   return e.SMS_TRANSPORT === "msg91" || e.NODE_ENV === "production" ? null : "log";
 }
 
@@ -30,26 +30,22 @@ export async function sendCodeSms(mobile: string, code: string): Promise<void> {
     return;
   }
   try {
-    const res = await fetch(e.PHONE_SMS_FLOW_URL ?? FLOW_URL, {
+    const res = await fetch(FLOW_URL, {
       method: "POST",
-      headers: { authkey: e.PHONE_SMS_AUTHKEY!, accept: "application/json", "content-type": "application/json" },
+      headers: { authkey: e.MSG91_AUTH_KEY!, accept: "application/json", "content-type": "application/json" },
       body: JSON.stringify({
-        template_id: e.PHONE_SMS_TEMPLATE_ID,
+        template_id: e.MSG91_OTP_SENDING_TEMPLATE,
         short_url: "0",
-        mobiles: `91${mobile}`,
-        ...(e.PHONE_SMS_SENDER ? { sender: e.PHONE_SMS_SENDER } : {}),
-        // Some MSG91 accounts read variable names case by case, so both are sent.
-        var1: APP_NAME,
-        VAR1: APP_NAME,
-        VAR2: code,
-        [e.PHONE_SMS_OTP_VAR ?? "var2"]: code,
+        realTimeResponse: "1",
+        recipients: [{ mobiles: `91${mobile}`, [e.MSG91_VAR_CLIENT ?? "var1"]: e.MSG91_CLIENT_NAME ?? APP_NAME, [e.MSG91_VAR_OTP ?? "var2"]: code }],
       }),
       signal: AbortSignal.timeout(10_000),
     });
-    // It answers 200 for refusals too: only "success" counts.
+    // It answers 200 for refusals too, as `{ "type": "error" }`.
     const answer = (await res.json().catch(() => null)) as { type?: string; message?: string } | null;
-    if (res.ok && answer?.type === "success") return;
-    console.error(`MSG91 did not accept the message (HTTP ${res.status}): ${answer?.message ?? "no reason given"}`);
+    if (res.ok && answer?.type !== "error") return;
+    // Its own words, with any run of six or more digits (a code, a number) taken out before they reach a log.
+    console.error(`MSG91 did not accept the message (HTTP ${res.status}): ${String(answer?.message ?? "no reason given").replace(/\d{6,}/g, "***").slice(0, 120)}`);
   } catch (err) {
     console.error(`MSG91 could not be reached: ${err instanceof Error ? err.message : String(err)}`);
   }

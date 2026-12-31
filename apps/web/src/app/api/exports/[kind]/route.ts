@@ -22,6 +22,19 @@ const PERMISSION: Record<ExportKind, Permission> = {
   stock: "reports",
   batches: "reports",
   gst: "reports",
+  advance: "reports",
+  packs: "reports",
+  monthly: "reports",
+  platforms: "reports",
+  // The same people who see the two lists.
+  creditnotes: "billing",
+  debitnotes: "purchase",
+  daybook: "accounts",
+  statement: "accounts",
+  trialbalance: "accounts",
+  profitloss: "accounts",
+  balancesheet: "accounts",
+  partydues: "accounts",
 };
 
 /** What each workbook is called in the audit trail. */
@@ -41,6 +54,18 @@ const NAME: Record<ExportKind, string> = {
   stock: "Stock",
   batches: "Production batches",
   gst: "GST return sheets",
+  advance: "Advance and pending",
+  packs: "Pack sizes",
+  monthly: "Sales and purchases by month",
+  platforms: "Swiggy and Zomato sales",
+  creditnotes: "Credit notes",
+  debitnotes: "Debit notes",
+  daybook: "Day book",
+  statement: "Ledger statement",
+  trialbalance: "Trial balance",
+  profitloss: "Profit and loss",
+  balancesheet: "Balance sheet",
+  partydues: "Receivable and payable",
 };
 
 // The permission depends on the kind, so it is checked here rather than by route().

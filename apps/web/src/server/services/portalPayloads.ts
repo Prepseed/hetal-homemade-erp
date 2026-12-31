@@ -17,7 +17,12 @@ export interface PortalInvoice {
   bill: Bill;
   seller: { name: string; gstin: string; address: string; city: string; pincode: string; stateCode: string };
   details: ComplianceDetails;
+  /** Set for a credit note: the invoice it corrects. The number, date and bill above are then the note's. */
+  against?: { invoiceNo: string; at: Date };
 }
+
+/** What puts a fault right. An invoice can be made again; a credit note stands as it was given. */
+const again = (x: PortalInvoice) => (x.against ? "ask your accountant how to report this credit note: it cannot be made again" : "cancel this invoice and make it again");
 
 /** `json` is fit to upload only when there are no problems. */
 export interface Built {
@@ -71,8 +76,8 @@ function parties(x: PortalInvoice, tidy: Clean, max: number) {
 function shopProblems(x: PortalInvoice, from: Party): string[] {
   const out: string[] = [];
   const { gstin, stateCode } = x.seller;
-  if (!gstin) out.push("The invoice has no GSTIN of the shop. Add it in Settings, then cancel this invoice and make it again.");
-  else if (!gstinValid(gstin)) out.push(`The shop's GSTIN ${gstin} is not valid: correct it in Settings, then cancel this invoice and make it again.`);
+  if (!gstin) out.push(`The invoice has no GSTIN of the shop. Add it in Settings, then ${again(x)}.`);
+  else if (!gstinValid(gstin)) out.push(`The shop's GSTIN ${gstin} is not valid: correct it in Settings, then ${again(x)}.`);
   else if (gstinState(gstin) !== stateCode) out.push("The shop's state in Settings does not match its GSTIN.");
   if (from.name.length < 3) out.push("Add the shop's name in Settings.");
   if (from.address.length < 3) out.push("Add the shop's address in Settings, in English letters.");
@@ -93,18 +98,18 @@ function placeProblems(p: Party, whose: string): string[] {
 function billProblems(x: PortalInvoice): string[] {
   const out: string[] = [];
   if (!PORTAL_DOC_NO.test(x.invoiceNo))
-    out.push(`The portals do not take the invoice number ${x.invoiceNo} (16 characters at most: capitals, digits, / and -). Shorten the invoice prefix in Settings, then cancel this invoice and make it again.`);
+    out.push(`The portals do not take the invoice number ${x.invoiceNo} (16 characters at most: capitals, digits, / and -). Shorten the invoice prefix in Settings, then ${again(x)}.`);
   for (const line of linesOf(x.bill)) {
     if (!/^(\d{4}|\d{6}|\d{8})$/.test(line.hsn)) {
       const what = line.hsn ? `HSN code ${line.hsn}, which is not 4, 6 or 8 digits` : "no HSN code";
-      out.push(`“${line.title}” has ${what}. Set it on the item (or as the usual HSN in Settings), then cancel this invoice and make it again.`);
+      out.push(`“${line.title}” has ${what}. Set it on the item (or as the usual HSN in Settings), then ${again(x)}.`);
     }
   }
   if (x.buyer.type === "gst") {
-    if (!gstinValid(x.buyer.gstin)) out.push(`The buyer's GSTIN ${x.buyer.gstin} is not valid: check it with them, then cancel this invoice and make it again.`);
+    if (!gstinValid(x.buyer.gstin)) out.push(`The buyer's GSTIN ${x.buyer.gstin} is not valid: check it with them, then ${again(x)}.`);
     else if (x.buyer.gstin === x.seller.gstin) out.push("The buyer's GSTIN is the shop's own.");
   }
-  if (x.bill.interState !== (x.buyer.stateCode !== x.seller.stateCode)) out.push("The tax on this invoice does not match the two states. Cancel it and make it again.");
+  if (x.bill.interState !== (x.buyer.stateCode !== x.seller.stateCode)) out.push(`The tax does not match the two states: ${again(x)}.`);
   return out;
 }
 
@@ -143,7 +148,8 @@ export function einvoiceJson(x: PortalInvoice): Built {
     json: {
       Version: EINVOICE_VERSION,
       TranDtls: { TaxSch: "GST", SupTyp: "B2B" },
-      DocDtls: { Typ: "INV", No: x.invoiceNo, Dt: dmy(x.at) },
+      DocDtls: { Typ: x.against ? "CRN" : "INV", No: x.invoiceNo, Dt: dmy(x.at) },
+      ...(x.against ? { RefDtls: { PrecDocDtls: [{ InvNo: x.against.invoiceNo, InvDt: dmy(x.against.at) }] } } : {}),
       SellerDtls: { Gstin: x.seller.gstin, LglNm: from.name, ...place(from) },
       BuyerDtls: { Gstin: x.buyer.gstin, LglNm: to.name, Pos: x.buyer.stateCode, ...place(to) },
       ...(ship ? { ShipDtls: { LglNm: ship.name, ...place(ship) } } : {}),

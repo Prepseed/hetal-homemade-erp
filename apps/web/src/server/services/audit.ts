@@ -38,6 +38,23 @@ export async function audit(executor: Executor, by: By, entry: AuditInput): Prom
   });
 }
 
+/** Many records written at once, in one statement for each few hundred. */
+export async function auditMany(executor: Executor, by: By, entries: readonly AuditInput[]): Promise<void> {
+  for (let start = 0; start < entries.length; start += 500) {
+    await executor.insert(auditLog).values(
+      entries.slice(start, start + 500).map((entry) => ({
+        module: entry.module,
+        recordId: entry.recordId ?? null,
+        label: entry.label,
+        action: entry.action,
+        changes: entry.changes ?? [],
+        byName: by.name,
+        userId: by.id ?? null,
+      })),
+    );
+  }
+}
+
 /** How one field is named, and written, in the history. */
 export interface FieldSpec {
   label: string;

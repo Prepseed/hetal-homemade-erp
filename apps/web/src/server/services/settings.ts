@@ -22,6 +22,9 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultHsn: "210690",
   invoiceTerms: "",
   stockCostIncludesTax: false,
+  swiggyCommissionPct: 28,
+  zomatoCommissionPct: 28,
+  packSizes: [125, 150, 175, 250, 350, 400, 500, 750, 1000],
   city: "",
   pincode: "",
   einvoiceEnabled: false,
@@ -45,6 +48,9 @@ const FIELDS: Record<keyof Settings, FieldSpec> = {
   defaultHsn: { label: "Usual HSN code" },
   invoiceTerms: { label: "Invoice terms" },
   stockCostIncludesTax: { label: "Stock cost includes GST", show: showYesNo },
+  swiggyCommissionPct: { label: "Swiggy commission (%)" },
+  zomatoCommissionPct: { label: "Zomato commission (%)" },
+  packSizes: { label: "Usual pack sizes (g)", show: (value) => ((value as number[] | undefined) ?? []).join(", ") },
   city: { label: "City" },
   pincode: { label: "Pincode" },
   einvoiceEnabled: { label: "E-invoicing", show: showYesNo },
@@ -61,11 +67,14 @@ export async function saveSettings(input: Partial<Settings>, by: By): Promise<Se
     const before = await getSettings(tx);
     // A form need not send every setting: what it leaves out stays as it is.
     const next: Settings = { ...before, ...input };
+    next.packSizes = [...new Set(next.packSizes)].sort((a, b) => a - b);
     await tx.insert(settings).values({ id: 1, data: next }).onConflictDoUpdate({ target: settings.id, set: { data: next } });
     const changes = diff(before, next, FIELDS);
     if (changes.length) await audit(tx, by, { module: "settings", label: "Settings", action: "Details changed", changes });
     return next;
   });
   changed("settings");
+  // The quick choices travel with the catalogue.
+  if (input.packSizes) changed("catalogue");
   return saved;
 }

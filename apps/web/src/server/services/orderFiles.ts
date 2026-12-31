@@ -41,6 +41,14 @@ function opened(upload: string, userId: string): Sealed {
   throw new AppError(422, "INVALID", "That upload has run out. Add the file again.");
 }
 
+/** A file that has arrived in storage, from the sealed note handed out when its upload began. */
+export async function arrivedFile(upload: string, userId: string): Promise<{ key: string; name: string; contentType: string; size: number }> {
+  const note = opened(upload, userId);
+  const size = await storedSize(note.file);
+  if (size === null || size > FILE_MAX_BYTES) throw new AppError(422, "INVALID", `${note.name} did not finish uploading. Add it again.`);
+  return { key: note.file, name: note.name, contentType: note.type, size };
+}
+
 async function orderOf(orderId: string): Promise<{ id: string; orderNo: string }> {
   const [order] = await db().select({ id: orders.id, orderNo: orders.orderNo }).from(orders).where(eq(orders.id, orderId));
   if (!order) throw notFound("That order");
@@ -58,14 +66,7 @@ export async function listOrderFiles(orderId: string): Promise<OrderFile[]> {
 export async function attachOrderFiles(orderId: string, uploads: string[], by: By & { id: string }): Promise<OrderFile[]> {
   const order = await orderOf(orderId);
   // Only what really arrived in storage is kept.
-  const files = await Promise.all(
-    uploads.map(async (upload) => {
-      const note = opened(upload, by.id);
-      const size = await storedSize(note.file);
-      if (size === null || size > FILE_MAX_BYTES) throw new AppError(422, "INVALID", `${note.name} did not finish uploading. Add it again.`);
-      return { key: note.file, name: note.name, contentType: note.type, size };
-    }),
-  );
+  const files = await Promise.all(uploads.map((upload) => arrivedFile(upload, by.id)));
   await db().transaction(async (tx) => {
     // Held, so two people adding at once cannot go past the limit.
     await tx.select({ id: orders.id }).from(orders).where(eq(orders.id, orderId)).for("update");

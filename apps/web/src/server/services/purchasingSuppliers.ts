@@ -10,15 +10,16 @@ import {
   type SupplierPaymentInput,
   type SupplierRow,
   type supplierSchema,
+  DEBIT_NOTE,
 } from "@hetal/core";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
 import { encryptId } from "../crypto/idParam";
-import { db } from "../db/client";
+import { db, type Tx } from "../db/client";
 import { purchases, supplierPayments, suppliers } from "../db/schema";
 import { conflict, invalid, notFound } from "../http/errors";
 import { audit, diff, historyOf, showYesNo, type By, type FieldSpec } from "./audit";
-import { allPurchases, onOrderOf, purchasesChanged, recordPayment, settle, toPaymentRow, toPurchaseRow, type PurchaseRecord } from "./purchasing";
+import { allPurchases, creditOf, onOrderOf, purchasesChanged, recordPayment, settle, toPaymentRow, toPurchaseRow, type PurchaseRecord } from "./purchasing";
 import { isUniqueViolation } from "./util";
 
 type SupplierRecord = typeof suppliers.$inferSelect;
@@ -80,10 +81,12 @@ export async function getSupplier(id: string): Promise<SupplierDetail> {
     historyOf("supplier", id),
   ]);
   const names = new Map([[row.id, row.name]]);
+  const returned = new Map<string, number>();
+  for (const p of paid) if (p.method === DEBIT_NOTE) returned.set(p.purchaseId, (returned.get(p.purchaseId) ?? 0) + p.amountPaise);
   return {
     ...toSupplierRow(row, theirs),
-    list: theirs.map((r) => toPurchaseRow(r, names, settle(theirs))),
-    payments: paid.map((p) => toPaymentRow(p, numbers.get(p.purchaseId) ?? "")),
+    list: theirs.map((r) => toPurchaseRow(r, names, settle(theirs), returned)),
+    payments: paid.filter((p) => p.method !== DEBIT_NOTE).map((p) => toPaymentRow(p, numbers.get(p.purchaseId) ?? "")),
     history,
   };
 }
@@ -158,4 +161,33 @@ export async function paySupplier(id: string, payment: Required<SupplierPaymentI
   });
   purchasesChanged();
   return getSupplier(id);
+}
+
+/** What suppliers still hold of the shop's money: goods went back after they had been paid for. */
+export async function supplierCredits(): Promise<{ supplierId: string | null; purchaseId: string | null; name: string; amountPaise: number }[]> {
+  const [records, firms] = await Promise.all([allPurchases(), db().select({ id: suppliers.id, name: suppliers.name }).from(suppliers)]);
+  const settled = settle(records);
+  return [
+    ...firms.map((f) => ({ supplierId: f.id, purchaseId: null, name: f.name, amountPaise: settled.credit.get(f.id)?.leftPaise ?? 0 })),
+    // A cash buy has no supplier: the money is held on the purchase itself.
+    ...records.filter((r) => !r.supplierId).map((r) => ({ supplierId: null, purchaseId: r.id, name: r.purchaseNo, amountPaise: creditOf(r) })),
+  ].filter((row) => row.amountPaise > 0);
+}
+
+/** A supplier gives money back: it comes off what was paid on the purchases it is held on, the newest first. */
+export async function moneyBackFromSupplier(tx: Tx, from: { supplierId: string | null; purchaseId: string | null }, payment: Required<SupplierPaymentInput>, by: By): Promise<void> {
+  const where = from.supplierId ? eq(purchases.supplierId, from.supplierId) : from.purchaseId ? and(eq(purchases.id, from.purchaseId), isNull(purchases.supplierId)) : null;
+  const rows = where ? await tx.select().from(purchases).where(where).orderBy(asc(purchases.orderDate), asc(purchases.createdAt), asc(purchases.id)).for("update") : [];
+  const held = from.supplierId ? (settle(rows).credit.get(from.supplierId)?.leftPaise ?? 0) : rows[0] ? creditOf(rows[0]) : 0;
+  if (!held) throw conflict("They are not holding any money of the shop's");
+  if (payment.amountPaise > held) throw invalid(`Only ${formatMoney(held)} is held by them`, { amountPaise: "More than is held" });
+
+  let left = payment.amountPaise;
+  for (const row of [...rows].reverse()) {
+    const part = Math.min(left, creditOf(row));
+    if (part <= 0) continue;
+    await recordPayment(tx, row, { ...payment, amountPaise: -part }, by);
+    left -= part;
+    if (!left) return;
+  }
 }

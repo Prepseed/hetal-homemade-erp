@@ -3,6 +3,7 @@
  * the database, so everything is added up here.
  */
 import {
+  CREDIT_NOTE,
   PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
   addDays,
@@ -16,7 +17,7 @@ import {
   type PaymentMethod,
   type PaymentPromise,
 } from "@hetal/core";
-import { and, desc, eq, gte, inArray, isNull, lt, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, lt, ne, type SQL } from "drizzle-orm";
 import type { AuthUser } from "../auth/sessions";
 import { encryptId } from "../crypto/idParam";
 import { db } from "../db/client";
@@ -25,6 +26,7 @@ import { conflict } from "../http/errors";
 import { changed } from "../realtime";
 import { audit } from "./audit";
 import { openPromises } from "./promises";
+import { creditedByOrder } from "./returnTotals";
 import { endOfDay, startOfDay } from "./util";
 
 async function readPayments(where: SQL | undefined): Promise<CollectionRow[]> {
@@ -32,7 +34,8 @@ async function readPayments(where: SQL | undefined): Promise<CollectionRow[]> {
     .select({ payment: payments, orderNo: orders.orderNo, customerName: orders.customerName, fulfilment: orders.fulfilment })
     .from(payments)
     .innerJoin(orders, eq(orders.id, payments.orderId))
-    .where(where)
+    // A credit note stands among the payments but no money came in.
+    .where(and(ne(payments.method, CREDIT_NOTE), where))
     .orderBy(desc(payments.createdAt));
   return rows.map(({ payment: p, orderNo, customerName, fulfilment }) => ({
     id: p.id,
@@ -83,6 +86,7 @@ async function unpaid(promises: PaymentPromise[]): Promise<Unpaid[]> {
       handoverAgent: orders.handoverAgent,
       collectOnDelivery: orders.collectOnDelivery,
       deliveryStatus: orders.deliveryStatus,
+      extras: orders.extras,
     })
     .from(orders)
     .where(eq(orders.status, "confirmed"));
@@ -90,6 +94,7 @@ async function unpaid(promises: PaymentPromise[]): Promise<Unpaid[]> {
   const promised = new Map<string, PaymentPromise>();
   for (const p of promises) if (!promised.has(p.orderRef)) promised.set(p.orderRef, p);
 
+  const credited = await creditedByOrder();
   return booked
     .filter((o) => o.totalPaise > o.paidPaise)
     .sort((a, z) => a.requiredDate.localeCompare(z.requiredDate) || a.orderNo.localeCompare(z.orderNo))
@@ -106,12 +111,15 @@ async function unpaid(promises: PaymentPromise[]): Promise<Unpaid[]> {
           phone: o.phone,
           requiredDate: o.requiredDate,
           fulfilment: o.fulfilment as Fulfilment,
-          totalPaise: o.totalPaise,
-          paidPaise: o.paidPaise,
+          // Net of what came back, so what is paid is money and the three still add up.
+          totalPaise: o.totalPaise - (credited.get(o.id) ?? 0),
+          paidPaise: o.paidPaise - (credited.get(o.id) ?? 0),
+          returnedPaise: credited.get(o.id) ?? 0,
           duePaise: o.totalPaise - o.paidPaise,
           handedOver: Boolean(o.handoverAt),
           collectOnDelivery: delivery && o.collectOnDelivery,
           deliveryPerson: delivery ? (o.handoverAgent ?? "") : "",
+          paymentDueDate: o.extras?.paymentDueDate ?? "",
           promise: promised.get(orderRef) ?? null,
         },
       };

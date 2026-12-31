@@ -6,19 +6,26 @@
  * Lines are priced here from the catalogue: nothing the browser says about a price is used.
  */
 import {
+  CREDIT_NOTE,
+  NO_ORDER_EXTRAS,
   OLD_BILL_NOTE,
   PAYMENT_METHOD_LABELS,
+  PLATFORM_LABELS,
   SHORT_STOCK,
   WALK_IN_NAME,
   WALK_IN_PHONE,
   billShortages,
+  commissionOf,
   formatMoney,
+  freeValue,
   itemsTotal,
   mayCancelBill,
   onPortal,
   orderNeeds,
+  platformLines,
   priceLines,
   shortageText,
+  stampPrices,
   todayIso,
   totalBoxes,
   validateLines,
@@ -26,6 +33,7 @@ import {
   type Catalogue,
   type InvoiceType,
   type PaymentMethod,
+  type PlatformSale,
   type PosBill,
   type PosCancelled,
   type PosCustomer,
@@ -42,14 +50,17 @@ import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import type { z } from "zod";
 import type { AuthUser } from "../auth/sessions";
 import { db, type Tx } from "../db/client";
-import { customers, invoices, orderEvents, orders, payments } from "../db/schema";
+import { customers, invoices, orderEvents, orders, payments, salesReturns } from "../db/schema";
 import { AppError, conflict, forbidden, invalid, notFound } from "../http/errors";
 import { changed } from "../realtime";
+import { noteApproval, requireApproval } from "./approvals";
 import { audit, type By } from "./audit";
 import { availability } from "./availability";
 import { activeOnly, getCatalogue } from "./catalogue";
 import { warnOnVoid } from "./compliance";
+import { priceNotes } from "./givenAway";
 import { getInvoice, issueInvoice } from "./invoicing";
+import { checkCoupon } from "./offers";
 import { getSettings } from "./settings";
 import { levelOf, stockLevels } from "./stock";
 import { stockChanged } from "./stockAlerts";
@@ -135,14 +146,14 @@ export async function addCustomer(input: z.output<typeof posCustomerSchema>, use
 
 /* ---------------------------------------------------------------- the lines of a bill */
 
-function price(lines: HoldInput["lines"], catalogue: Catalogue, settings: Settings): PricedLine[] {
+function price(lines: HoldInput["lines"], catalogue: Catalogue, settings: Settings, coupon: string): PricedLine[] {
   const issues = validateLines(lines, catalogue, settings);
   if (issues.length) {
     const fields = Object.fromEntries(issues.map((i) => [i.line < 0 ? "lines" : `lines.${i.line}`, i.message]));
     const first = issues[0]!;
     throw invalid(first.line < 0 ? first.message : `Line ${first.line + 1}: ${first.message}`, fields);
   }
-  return priceLines(lines, catalogue);
+  return priceLines(lines, catalogue, [], coupon);
 }
 
 const itemsOf = (lines: PricedLine[]) => lines.map((l) => `${l.boxes} × ${l.title}`).join(", ");
@@ -196,6 +207,7 @@ export async function listDrafts(): Promise<PosDraft[]> {
       customer: customer && customer.phone !== WALK_IN_PHONE ? toCustomer(customer) : null,
       lines: o.lines,
       notes: o.notes ?? "",
+      complimentaryReason: o.extras?.complimentaryReason ?? "",
       totalPaise: o.totalPaise,
       by: o.createdBy,
       at: o.updatedAt.toISOString(),
@@ -207,9 +219,12 @@ export async function holdBill(input: HoldInput, user: AuthUser): Promise<{ id: 
   const revision = await db().transaction(async (tx) => {
     const before = await locked(tx, input.billId);
     checkHeld(before, input.revision);
-    const lines = price(input.lines, activeOnly(await getCatalogue(tx)), await getSettings(tx));
+    const catalogue = activeOnly(await getCatalogue(tx));
+    const lines = stampPrices(price(input.lines, catalogue, await getSettings(tx), input.coupon), before?.lines ?? [], user.name);
+    await checkCoupon(input.coupon, lines, catalogue, tx);
     const customer = await customerOf(tx, input.customerId, user);
-    const set = { ...contents(customer, lines, input.notes), totalPaise: itemsTotal(lines), updatedAt: new Date() };
+    const extras = lines.some((l) => l.complimentary) ? { ...NO_ORDER_EXTRAS, complimentaryReason: input.complimentaryReason } : null;
+    const set = { ...contents(customer, lines, input.notes), extras, totalPaise: itemsTotal(lines), updatedAt: new Date() };
     const next = before ? before.revision + 1 : 1;
     if (before) await tx.update(orders).set({ ...set, revision: next }).where(eq(orders.id, before.id));
     // No bill number until it is billed; the column wants something of its own.
@@ -242,6 +257,19 @@ export async function discardDraft(id: string, user: AuthUser): Promise<{ id: st
 
 /* ---------------------------------------------------------------- billing */
 
+/** A platform's order number is taken once: again only when the bill that had it was cancelled. */
+async function checkPlatformOrder(tx: Tx, billId: string, sale: NonNullable<FinaliseInput["platform"]>): Promise<void> {
+  // The ID is encrypted with the rest of the sale, so it is matched here rather than by the database.
+  const before = await tx
+    .select({ orderNo: orders.orderNo, extras: orders.extras })
+    .from(orders)
+    .where(and(eq(orders.source, sale.platform), ne(orders.status, "cancelled"), ne(orders.id, billId)));
+  const taken = before.find((o) => o.extras?.platform?.orderId === sale.orderId);
+  if (!taken) return;
+  const message = `${PLATFORM_LABELS[sale.platform]} order ${sale.orderId} is already on bill ${taken.orderNo}`;
+  throw invalid(message, { orderId: message });
+}
+
 /** Returns true when the bill had already been made. */
 async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: AvailabilityRow[]): Promise<boolean> {
   const before = await locked(tx, input.billId);
@@ -251,24 +279,54 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
 
   const settings = await getSettings(tx);
   const catalogue = activeOnly(await getCatalogue(tx));
-  const lines = price(input.lines, catalogue, settings);
+  const sale = input.platform;
+  // A platform's amount is the price: no code goes on top of it.
+  const coupon = sale ? "" : input.coupon;
+  let lines = stampPrices(price(input.lines, catalogue, settings, coupon), before?.lines ?? [], user.name);
+  await checkCoupon(coupon, lines, catalogue, tx);
+  const reason = lines.some((l) => l.complimentary) ? input.complimentaryReason : "";
+  if (sale) {
+    // Sold at what the platform shows, not at the shop's prices.
+    lines = platformLines(lines, sale.amountPaise - sale.parcelPaise);
+    if (itemsTotal(lines) !== sale.amountPaise - sale.parcelPaise) throw invalid("Every item on this bill is free, so it cannot carry the platform's amount", { amountPaise: "Nothing on this bill is charged" });
+  }
   const items = itemsTotal(lines);
   const discount = input.discountPaise;
   if (discount > items) {
     const message = `The discount cannot be more than the items total, ${formatMoney(items)}`;
     throw invalid(message, { discountPaise: message });
   }
-  const total = items - discount;
+  const total = items - discount + (sale?.parcelPaise ?? 0);
   if (total !== input.totalPaise) throw new AppError(409, "PRICE_CHANGED", `The price has changed: this bill is now ${formatMoney(total)}. Check it and take the payment again.`);
-  const paid = input.payments.reduce((sum, p) => sum + p.amountPaise, 0);
+  // A platform order is paid by the platform, later: nothing is taken at the counter.
+  const taken: { method: PaymentMethod; amountPaise: number; reference: string }[] = sale ? [{ method: sale.platform, amountPaise: total, reference: sale.orderId }] : input.payments;
+  const paid = taken.reduce((sum, p) => sum + p.amountPaise, 0);
   if (paid !== total) {
     const message = `The payment is ${formatMoney(paid)} but the bill is ${formatMoney(total)}`;
     throw invalid(message, { payments: message });
   }
 
+  // Anything priced, discounted or given free by hand goes no further without an administrator's approval.
+  const { priceOk, approval } = await requireApproval(tx, {
+    user,
+    approvalId: input.approvalId,
+    context: `bill:${input.billId}`,
+    priced: { lines, discountPaise: discount, itemsTotalPaise: items, totalPaise: total },
+    ok: null,
+    platform: Boolean(sale),
+  });
+
   const customer = await customerOf(tx, input.customerId, user);
   // Gap-free: a bill that fails further down gives its number back with everything else.
   const billNo = `B-${String(await nextNumber(tx, "bill", 1)).padStart(5, "0")}`;
+  // After the number is taken: its counter is held until this bill is saved, so two counters cannot both pass this.
+  if (sale) await checkPlatformOrder(tx, input.billId, sale);
+  // Nobody to name on a platform order that was given no customer: it goes by the platform's order number.
+  const platformName = sale && customer.phone === WALK_IN_PHONE ? `${PLATFORM_LABELS[sale.platform]} order ${sale.orderId}` : "";
+  const commissionPct = sale ? (sale.platform === "swiggy" ? settings.swiggyCommissionPct : settings.zomatoCommissionPct) : 0;
+  const platform: PlatformSale | undefined = sale
+    ? { platform: sale.platform, orderId: sale.orderId, parcelPaise: sale.parcelPaise, commissionPct, commissionPaise: commissionOf(total, commissionPct) }
+    : undefined;
   const now = new Date();
   const set = {
     ...contents(customer, lines, input.notes),
@@ -278,8 +336,13 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
     paidPaise: total,
     discountPaise: discount,
     discountReason: discount ? input.discountReason : null,
+    priceOk,
     handoverAt: now,
     updatedAt: now,
+    ...(platform ? { source: platform.platform, deliveryFeePaise: platform.parcelPaise } : {}),
+    // A counter bill has no contact or purchase order: its extras are the platform's sale and why something was free.
+    extras: platform || reason ? { ...NO_ORDER_EXTRAS, ...(platform ? { platform } : {}), ...(reason ? { complimentaryReason: reason } : {}) } : null,
+    ...(platformName ? { customerName: platformName } : {}),
   };
   const [order] = before
     ? await tx.update(orders).set(set).where(eq(orders.id, before.id)).returning()
@@ -289,7 +352,7 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
         .returning();
   const id = order!.id;
 
-  for (const p of input.payments) {
+  for (const p of taken) {
     await tx.insert(payments).values({
       orderId: id,
       method: p.method,
@@ -300,9 +363,13 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
       collectedBy: user.name,
       collectedByUserId: user.id,
     });
-    await tx.insert(orderEvents).values({ orderId: id, type: "payment", text: `Received ${formatMoney(p.amountPaise)} by ${p.method.toUpperCase()}`, userName: user.name });
+    const text = platform
+      ? `${formatMoney(p.amountPaise)} to come from ${PLATFORM_LABELS[platform.platform]}, order ${platform.orderId}`
+      : `Received ${formatMoney(p.amountPaise)} by ${PAYMENT_METHOD_LABELS[p.method]}`;
+    await tx.insert(orderEvents).values({ orderId: id, type: "payment", text, userName: user.name });
   }
 
+  await noteApproval(tx, user, { orderId: id, module: "bill", label: billNo }, approval);
   const issued = await issueInvoice(tx, order!, user.name, input.buyer);
   await takeForOrder(tx, { id, orderNo: billNo, lines, stockOutAt: null }, user.name);
 
@@ -317,7 +384,8 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
     if (short.length) throw new AppError(409, SHORT_STOCK, short.map(shortageText).join("\n"));
   }
 
-  const given = discount ? ` · discount ${formatMoney(discount)} (${input.discountReason})` : "";
+  const priced = priceNotes(lines, reason);
+  const given = [discount ? `discount ${formatMoney(discount)} (${input.discountReason})` : "", ...priced].filter(Boolean).map((note) => ` · ${note}`).join("");
   await tx
     .insert(orderEvents)
     .values({ orderId: id, type: "invoice", text: `Counter bill ${billNo}: ${issued.type === "gst" ? "GST invoice" : "invoice"} ${issued.invoiceNo} for ${formatMoney(total)}${given}`, userName: user.name });
@@ -327,11 +395,19 @@ async function billIn(tx: Tx, input: FinaliseInput, user: AuthUser, aside: Avail
     label: billNo,
     action: "Billed",
     changes: [
-      { field: "Customer", from: "", to: customer.name },
+      { field: "Customer", from: "", to: platformName || customer.name },
+      ...(platform
+        ? [
+            { field: "Sold through", from: "", to: `${PLATFORM_LABELS[platform.platform]}, order ${platform.orderId}` },
+            { field: "Parcel charge", from: "", to: formatMoney(platform.parcelPaise) },
+            { field: "Commission", from: "", to: `${formatMoney(platform.commissionPaise)} (${platform.commissionPct}%)` },
+          ]
+        : []),
       { field: "Items", from: "", to: itemsOf(lines) },
       { field: "Total", from: "", to: formatMoney(total) },
-      { field: "Paid", from: "", to: input.payments.map((p) => `${PAYMENT_METHOD_LABELS[p.method]} ${formatMoney(p.amountPaise)}`).join(", ") },
+      { field: "Paid", from: "", to: taken.map((p) => `${PAYMENT_METHOD_LABELS[p.method]} ${formatMoney(p.amountPaise)}`).join(", ") },
       ...(discount ? [{ field: "Discount", from: "", to: `${formatMoney(discount)} (${input.discountReason})` }] : []),
+      ...(priced.length ? [{ field: "Prices", from: "", to: priced.join(" · ") }] : []),
     ],
   });
   return false;
@@ -360,6 +436,19 @@ export async function finaliseBill(input: FinaliseInput, user: AuthUser): Promis
 }
 
 /* ---------------------------------------------------------------- bills made */
+
+/**
+ * What a bill was paid by, less money handed back on a return. A credit note is not money. A cancelled bill shows what
+ * had been taken, all of which was given back.
+ */
+function paidBy(rows: readonly (typeof payments.$inferSelect)[], cancelled: boolean): PosBill["payments"] {
+  const net = new Map<PaymentMethod, number>();
+  for (const p of rows) {
+    if (p.method === CREDIT_NOTE || (cancelled && p.amountPaise < 0)) continue;
+    net.set(p.method as PaymentMethod, (net.get(p.method as PaymentMethod) ?? 0) + p.amountPaise);
+  }
+  return [...net].filter(([, amountPaise]) => amountPaise !== 0).map(([method, amountPaise]) => ({ method, amountPaise }));
+}
 
 export async function listBills(date: string = todayIso()): Promise<PosBill[]> {
   const rows = await db()
@@ -392,8 +481,11 @@ export async function listBills(date: string = todayIso()): Promise<PosBill[]> {
       summary: itemsOf(o.lines),
       totalPaise: o.totalPaise,
       discountPaise: o.discountPaise ?? 0,
-      payments: money.filter((p) => p.orderId === o.id && p.amountPaise > 0).map((p) => ({ method: p.method as PaymentMethod, amountPaise: p.amountPaise })),
+      ...(freeValue(o.lines) ? { freePaise: freeValue(o.lines) } : {}),
+      payments: paidBy(money.filter((p) => p.orderId === o.id), o.status === "cancelled"),
+      returnedPaise: money.reduce((sum, p) => sum + (p.orderId === o.id && p.method === CREDIT_NOTE ? p.amountPaise : 0), 0),
       cancelled: o.status === "cancelled",
+      ...(o.extras?.platform ? { platform: { platform: o.extras.platform.platform, orderId: o.extras.platform.orderId } } : {}),
       cancelReason: events.find((e) => e.orderId === o.id)?.text.replace(/^Cancelled: /, "") ?? "",
       onPortal: onPortal(invoice?.compliance),
     };
@@ -415,6 +507,8 @@ export async function cancelBill(id: string, reason: string, user: AuthUser): Pr
     if (!o || o.channel !== "pos") throw notFound("That bill");
     if (o.status === "cancelled") throw conflict("This bill is already cancelled");
     if (o.status !== "confirmed") throw conflict("This bill is still waiting: discard it instead");
+    const [note] = await tx.select({ no: salesReturns.returnNo }).from(salesReturns).where(eq(salesReturns.orderId, id)).limit(1);
+    if (note) throw conflict(`Goods have been returned on this bill (${note.no}), so it cannot be cancelled. Take the rest back instead.`);
     // The day it was billed: a bill held overnight counts from when the money was taken.
     const [issued] = await tx.select({ at: invoices.createdAt }).from(invoices).where(eq(invoices.orderId, id)).orderBy(asc(invoices.createdAt)).limit(1);
     if (!mayCancelBill(issued?.at ?? o.createdAt, user.permissions.includes("approve.management"))) throw forbidden(OLD_BILL_NOTE);

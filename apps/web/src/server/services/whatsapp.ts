@@ -72,11 +72,12 @@ export async function readOrderLink(token: string): Promise<{ phone: string; nam
 }
 
 /** The customer's form becomes an editable draft; staff review it with them before confirming. */
-export async function submitOrderLink(token: string, input: Omit<OrderCreate, "source" | "discountPaise" | "discountReason">): Promise<{ orderNo: string }> {
+export async function submitOrderLink(token: string, input: Omit<OrderCreate, "source" | "discountPaise" | "discountReason" | "complimentaryReason" | "coupon">): Promise<{ orderNo: string }> {
   const link = await liveLink(token);
   const id = await db().transaction(async (tx) => {
-    // A booking from the public form never carries a discount, whatever was sent.
-    const booking: OrderCreate = { ...input, phone: link.phone, source: "whatsapp", discountPaise: 0, discountReason: "" };
+    // A booking from the public form never carries a discount, a free item, its own price or a coupon, whatever was sent.
+    const lines = input.lines.map(({ complimentary: _free, ownPricePaise: _price, ...line }) => line);
+    const booking: OrderCreate = { ...input, lines, phone: link.phone, source: "whatsapp", discountPaise: 0, discountReason: "", complimentaryReason: "", coupon: "" };
     const orderId = await createOrderIn(tx, booking, { name: "Customer (WhatsApp form)", user: null });
     const used = await tx
       .update(orderLinks)

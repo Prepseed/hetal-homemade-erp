@@ -5,6 +5,7 @@
  * Every change locks the purchase's row first, so two people (or two clicks) cannot receive or pay the same thing twice.
  */
 import {
+  DEBIT_NOTE,
   perUnit,
   PURCHASE_STATUS_LABELS,
   SUPPLIER_PAYMENT_METHOD_LABELS,
@@ -36,14 +37,15 @@ import {
   type purchaseSchema,
 } from "@hetal/core";
 import crypto from "node:crypto";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import type { z } from "zod";
 import { encryptId } from "../crypto/idParam";
 import { db, type Executor, type Tx } from "../db/client";
-import { materials, products, purchases, stockLots, stockMoves, supplierPayments, suppliers } from "../db/schema";
+import { materials, products, purchaseReturns, purchases, stockLots, stockMoves, supplierPayments, suppliers } from "../db/schema";
 import { conflict, invalid, notFound } from "../http/errors";
 import { changed } from "../realtime";
 import { audit, diff, historyOf, showMoney, type By, type FieldSpec } from "./audit";
+import { returnedByPurchase } from "./returnTotals";
 import { getSettings } from "./settings";
 import { keyOf, lockItem, receiveStock, stockItems, untouched, withdrawLot } from "./stock";
 import { stockChanged } from "./stockAlerts";
@@ -107,7 +109,8 @@ export const onOrderOf = (r: PurchaseRecord): number =>
 const isOpen = (status: PurchaseStatus) => status === "draft" || status === "ordered" || status === "part_received";
 
 /** `settled` comes from `settle` over at least this supplier's purchases, so that their credit is taken off. */
-export function toPurchaseRow(r: PurchaseRecord, supplierNames: ReadonlyMap<string, string>, settled: Settled = settle([r])): PurchaseRow {
+export function toPurchaseRow(r: PurchaseRecord, supplierNames: ReadonlyMap<string, string>, settled: Settled = settle([r]), returned: ReadonlyMap<string, number> = new Map()): PurchaseRow {
+  const back = returned.get(r.id) ?? 0;
   const shown = r.lines.slice(0, 2).map((l) => `${l.name} ${formatQty(l.qty, l.unit)}`);
   return {
     id: r.id,
@@ -126,7 +129,9 @@ export function toPurchaseRow(r: PurchaseRecord, supplierNames: ReadonlyMap<stri
     amountPaise: r.amountPaise,
     taxPaise: r.taxPaise,
     totalPaise: r.totalPaise,
-    paidPaise: r.paidPaise,
+    // Money only: what was sent back counts towards what is paid, but no money moved.
+    paidPaise: r.paidPaise - back,
+    returnedPaise: back,
     duePaise: settled.due.get(r.id) ?? 0,
     createdBy: r.createdBy,
   };
@@ -157,7 +162,8 @@ export const toPaymentRow = (p: typeof supplierPayments.$inferSelect, purchaseNo
 export async function listPurchases(filter: { view?: string; from?: string; to?: string }): Promise<PurchaseList> {
   const [records, names] = await Promise.all([allPurchases(), supplierNames()]);
   const settled = settle(records);
-  const rows = records.map((r) => toPurchaseRow(r, names, settled));
+  const returned = await returnedByPurchase();
+  const rows = records.map((r) => toPurchaseRow(r, names, settled, returned));
   const open = rows.filter((r) => isOpen(r.status));
   const due = rows.filter((r) => r.duePaise > 0);
   // What is still open or unpaid is wanted however old it is.
@@ -206,7 +212,7 @@ export async function getPurchase(id: string): Promise<PurchaseDetail> {
   const settled = settle(row.supplierId ? await db().select().from(purchases).where(eq(purchases.supplierId, row.supplierId)) : [row]);
   const last = await lastDelivery(db(), id);
   return {
-    ...toPurchaseRow(row, names, settled),
+    ...toPurchaseRow(row, names, settled, new Map([[row.id, paid.reduce((sum, p) => sum + (p.method === DEBIT_NOTE ? p.amountPaise : 0), 0)]])),
     creditPaise: creditOf(row),
     setOffPaise: settled.setOff.get(row.id) ?? 0,
     supplierCreditPaise: row.supplierId ? (settled.credit.get(row.supplierId)?.leftPaise ?? 0) : 0,
@@ -243,7 +249,8 @@ export async function getPurchase(id: string): Promise<PurchaseDetail> {
           expiresOn: lot.expiresOn,
         };
       }),
-    payments: paid.map((p) => toPaymentRow(p, row.purchaseNo)),
+    // A debit note is not a payment: it is shown with the debit notes.
+    payments: paid.filter((p) => p.method !== DEBIT_NOTE).map((p) => toPaymentRow(p, row.purchaseNo)),
     history,
   };
 }
@@ -280,6 +287,7 @@ export async function purchaseOptions(): Promise<PurchaseOptions> {
       return {
         kind: i.kind,
         itemId: i.itemId,
+        code: i.code,
         name: i.name,
         unit: i.unit,
         group: i.group,
@@ -468,6 +476,8 @@ async function receive(tx: Tx, row: PurchaseRecord, arrivals: Arrival[], on: { r
  */
 async function undoReceipt(tx: Tx, row: PurchaseRecord, reason: string, by: By): Promise<void> {
   // Locked in the one order stock is locked in, then read again: nothing can be sold from a batch being taken back.
+  const [note] = await tx.select({ no: purchaseReturns.returnNo }).from(purchaseReturns).where(eq(purchaseReturns.purchaseId, row.id)).limit(1);
+  if (note) throw conflict(`Goods have been sent back on this purchase (${note.no}), so a receipt cannot be undone. Correct the stock count instead.`);
   const found = await lastDelivery(tx, row.id);
   const items = new Map(found.map((lot) => [keyOf(lot), lot]));
   for (const key of [...items.keys()].sort((a, b) => a.localeCompare(b))) await lockItem(tx, items.get(key)!);
@@ -516,8 +526,11 @@ export async function recordPayment(tx: Tx, row: PurchaseRecord, payment: Paymen
   notAhead(payment.paidOn, "paidOn");
   await tx.insert(supplierPayments).values({ purchaseId: row.id, method: payment.method, amountPaise: payment.amountPaise, reference: payment.reference, paidOn: payment.paidOn, createdBy: by.name });
   const after = await update(tx, row.id, { paidPaise: row.paidPaise + payment.amountPaise });
-  await record(tx, by, after, "Payment made", [
-    { field: "Paid", from: formatMoney(row.paidPaise), to: formatMoney(after.paidPaise) },
+  // The history shows money: what was sent back counts towards what is paid, but none moved for it.
+  const back = (await returnedByPurchase(tx)).get(row.id) ?? 0;
+  // Below nothing is money the supplier gave back.
+  await record(tx, by, after, payment.amountPaise < 0 ? "Money received back" : "Payment made", [
+    { field: "Paid", from: formatMoney(row.paidPaise - back), to: formatMoney(after.paidPaise - back) },
     { field: "How", from: "", to: [SUPPLIER_PAYMENT_METHOD_LABELS[payment.method], payment.reference, formatDay(payment.paidOn)].filter(Boolean).join(" · ") },
   ]);
   return after;
@@ -658,11 +671,12 @@ export async function purchaseAction(id: string, action: Action, by: By): Promis
       case "unpay": {
         const [payment] = await tx
           .delete(supplierPayments)
-          .where(and(eq(supplierPayments.id, action.paymentId), eq(supplierPayments.purchaseId, id)))
+          .where(and(eq(supplierPayments.id, action.paymentId), eq(supplierPayments.purchaseId, id), ne(supplierPayments.method, DEBIT_NOTE)))
           .returning();
         if (!payment) throw notFound("That payment");
         const after = await update(tx, id, { paidPaise: Math.max(0, row.paidPaise - payment.amountPaise) });
-        await record(tx, by, after, "Payment removed", [{ field: "Paid", from: formatMoney(row.paidPaise), to: formatMoney(after.paidPaise) }]);
+        const back = (await returnedByPurchase(tx)).get(id) ?? 0;
+        await record(tx, by, after, "Payment removed", [{ field: "Paid", from: formatMoney(row.paidPaise - back), to: formatMoney(after.paidPaise - back) }]);
         return;
       }
       case "bill": {

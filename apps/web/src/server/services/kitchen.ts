@@ -31,7 +31,12 @@ export async function productionSheet(date: string): Promise<ProductionSheet> {
   };
 }
 
-const hashOf = (totals: { rows: unknown; specialBoxes: unknown }) => crypto.createHash("sha256").update(JSON.stringify([totals.rows, totals.specialBoxes])).digest("hex");
+/** What the kitchen has to make. An item's code being typed in is not a change to it. */
+const hashOf = (totals: Pick<ProductionSheet, "rows" | "specialBoxes">) =>
+  crypto
+    .createHash("sha256")
+    .update(JSON.stringify([totals.rows.map(({ code: _code, ...row }) => row), totals.specialBoxes]))
+    .digest("hex");
 
 export async function markSheetPrinted(date: string, userName: string): Promise<void> {
   const sheet = await productionSheet(date);

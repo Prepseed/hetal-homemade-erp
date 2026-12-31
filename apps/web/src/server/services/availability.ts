@@ -26,6 +26,7 @@ export async function availability(executor: Executor = db(), today: string = to
         p.id,
         {
           productId: p.id,
+          code: p.code,
           name: p.name,
           group: CATEGORY_LABELS[p.category as Category] ?? p.category,
           unit: stockUnit(p),

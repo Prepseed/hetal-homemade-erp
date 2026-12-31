@@ -9,6 +9,7 @@ import {
   WALK_IN_PHONE,
   amountFor,
   apportion,
+  billTax,
   gstinState,
   purchaseTax,
   ratePerUnit,
@@ -18,6 +19,7 @@ import {
   todayIso,
   type BoughtGroup,
   type Category,
+  type GstNote,
   type GstPurchase,
   type GstRateRow,
   type GstReport,
@@ -30,6 +32,7 @@ import {
   type ProductionReport,
   type PurchaseReport,
   type ReportQuery,
+  type ReturnLine,
   type StockMovementRow,
   type StockReport,
   type TaxRow,
@@ -38,11 +41,12 @@ import {
 import { and, asc, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import { encryptId } from "../crypto/idParam";
 import { db, type Executor } from "../db/client";
-import { invoices, materials, orders, productionRuns, products, stockMoves, suppliers } from "../db/schema";
+import { invoices, materials, orders, productionRuns, products, purchaseReturns, purchases, salesReturns, stockMoves, suppliers } from "../db/schema";
 import { getCatalogue } from "./catalogue";
 import { snapshotOf } from "./invoicing";
 import { allPurchases, onOrderOf, settle, type PurchaseRecord } from "./purchasing";
 import { eachDate, indiaDay, offerSaved } from "./reports";
+import { returnedByPurchase } from "./returnTotals";
 import { getSettings } from "./settings";
 import { keyOf, levelOf, stockLevels } from "./stock";
 import { endOfDay, startOfDay } from "./util";
@@ -125,13 +129,17 @@ export async function purchaseReport(range: ReportQuery): Promise<PurchaseReport
   const byItem = new Map<string, PurchaseReport["items"][number]>();
   const totals = { bills: 0, amountPaise: 0, taxPaise: 0, totalPaise: 0, paidPaise: 0, payablePaise: 0, onOrderPaise: 0 };
 
+  // Paid is money: what was sent back is not.
+  const returned = await returnedByPurchase();
+  const paid = (p: (typeof all)[number]) => p.paidPaise - (returned.get(p.id) ?? 0);
+
   for (const { p, date, lines } of receivedIn(all, range)) {
     const supplier = supplierRow(p.supplierId);
     supplier.bills++;
-    supplier.paidPaise += p.paidPaise;
+    supplier.paidPaise += paid(p);
     supplier.lastDate = date;
     totals.bills++;
-    totals.paidPaise += p.paidPaise;
+    totals.paidPaise += paid(p);
     const day = daily.get(date);
     for (const { line, amountPaise, taxPaise } of lines) {
       const totalPaise = amountPaise + taxPaise;
@@ -182,7 +190,7 @@ export async function purchaseReport(range: ReportQuery): Promise<PurchaseReport
     totals.payablePaise += duePaise;
     supplierRow(p.supplierId).duePaise += duePaise;
     const date = purchaseDate(p);
-    payable.push({ ref: encryptId(p.id), purchaseNo: p.purchaseNo, billNo: p.billNo, supplier: nameOf(p.supplierId), date, days: daysSince(date), totalPaise: receivedValue(p.lines), paidPaise: p.paidPaise, duePaise });
+    payable.push({ ref: encryptId(p.id), purchaseNo: p.purchaseNo, billNo: p.billNo, supplier: nameOf(p.supplierId), date, days: daysSince(date), totalPaise: receivedValue(p.lines) - (returned.get(p.id) ?? 0), paidPaise: paid(p), duePaise });
   }
 
   return {
@@ -204,6 +212,8 @@ function movementOf(m: { reason: string; kind: string; refType: string }): Movem
   if (m.reason === "used" || m.reason === "packed") return "used";
   if (m.reason === "sold" || m.reason === "wasted" || m.reason === "adjusted") return m.reason;
   if (m.reason === "returned") return m.refType === "production" || m.kind === "material" ? "used" : "sold";
+  // Sent back to a supplier comes off what came in.
+  if (m.reason === "sent_back") return "in";
   return "in";
 }
 
@@ -430,6 +440,24 @@ function addTax(to: GstTax, from: GstTax): void {
 
 const byHsnThenRate = (a: GstRateRow, b: GstRateRow) => a.hsn.localeCompare(b.hsn) || a.gstRate - b.gstRate;
 
+const less = (t: GstTax): GstTax => ({ taxablePaise: -t.taxablePaise, cgstPaise: -t.cgstPaise, sgstPaise: -t.sgstPaise, igstPaise: -t.igstPaise, taxPaise: -t.taxPaise });
+
+/** A credit or debit note's lines summed by HSN and rate. */
+function noteRates(lines: readonly ReturnLine[], split: (line: ReturnLine) => Omit<GstTax, "taxPaise">): GstRateRow[] {
+  const sums = new Map<string, GstRateRow>();
+  for (const line of lines) {
+    const tax = split(line);
+    addTax(into(sums, `${line.hsn}|${line.gstRate}`, () => ({ hsn: line.hsn, gstRate: line.gstRate, ...noTax() })), { ...tax, taxPaise: tax.cgstPaise + tax.sgstPaise + tax.igstPaise });
+  }
+  return [...sums.values()].sort(byHsnThenRate);
+}
+
+const taxOf = (rates: readonly GstRateRow[]): GstTax => {
+  const tax = noTax();
+  for (const rate of rates) addTax(tax, rate);
+  return tax;
+};
+
 /**
  * The bill's tax by HSN and rate, adding up to what the invoice was issued for. Old invoices kept only their totals, so
  * their rates are worked out from today's catalogue and then held to the figures on the invoice.
@@ -489,7 +517,38 @@ export async function salesRegister(range: ReportQuery): Promise<GstReport["sale
     if (voided) continue;
     for (const rate of rates) addTax(into(byRate, `${type}|${rate.hsn}|${rate.gstRate}`, () => ({ type, hsn: rate.hsn, gstRate: rate.gstRate, ...noTax() })), rate);
   }
-  return { rows, byRate: [...byRate.values()].sort((a, b) => a.type.localeCompare(b.type) || byHsnThenRate(a, b)) };
+
+  // A credit note counts in the period it was given in, whenever its invoice was raised.
+  const given = await db()
+    .select({ note: salesReturns, invoice: invoices, orderNo: orders.orderNo })
+    .from(salesReturns)
+    .innerJoin(invoices, eq(invoices.invoiceNo, salesReturns.invoiceNo))
+    .innerJoin(orders, eq(orders.id, salesReturns.orderId))
+    .where(and(gte(salesReturns.date, range.from), lte(salesReturns.date, range.to)))
+    .orderBy(asc(salesReturns.date), asc(salesReturns.returnNo));
+  const notes: GstNote[] = [];
+  for (const { note, invoice, orderNo } of given) {
+    const snapshot = await snapshotOf(invoice.snapshot, orderNo, { settings, catalogue });
+    const type: InvoiceType = invoice.type === "gst" ? "gst" : "cash";
+    const interState = snapshot.buyer.stateCode !== snapshot.seller.stateCode;
+    const rates = noteRates(note.lines, (l) => billTax(l.amountPaise, l.gstRate, interState));
+    notes.push({
+      key: note.returnNo,
+      noteNo: note.returnNo,
+      date: note.date,
+      againstNo: note.invoiceNo,
+      ref: encryptId(note.orderId),
+      name: (type === "gst" && snapshot.buyer.company) || snapshot.buyer.name || snapshot.customerName,
+      gstin: snapshot.buyer.gstin,
+      stateCode: snapshot.buyer.stateCode,
+      type,
+      totalPaise: note.totalPaise,
+      rates,
+      ...taxOf(rates),
+    });
+    for (const rate of rates) addTax(into(byRate, `${type}|${rate.hsn}|${rate.gstRate}`, () => ({ type, hsn: rate.hsn, gstRate: rate.gstRate, ...noTax() })), less(rate));
+  }
+  return { rows, notes, byRate: [...byRate.values()].sort((a, b) => a.type.localeCompare(b.type) || byHsnThenRate(a, b)) };
 }
 
 async function purchaseRegister(range: ReportQuery): Promise<GstReport["purchases"]> {
@@ -534,7 +593,34 @@ async function purchaseRegister(range: ReportQuery): Promise<GstReport["purchase
       ...tax,
     };
   });
-  return { rows, byRate: [...byRate.values()].sort(byHsnThenRate) };
+
+  const sent = await db()
+    .select({ note: purchaseReturns, billNo: purchases.billNo, purchaseNo: purchases.purchaseNo, supplierId: purchases.supplierId })
+    .from(purchaseReturns)
+    .innerJoin(purchases, eq(purchases.id, purchaseReturns.purchaseId))
+    .where(and(gte(purchaseReturns.date, range.from), lte(purchaseReturns.date, range.to)))
+    .orderBy(asc(purchaseReturns.date), asc(purchaseReturns.returnNo));
+  const notes = sent.map(({ note, billNo, purchaseNo, supplierId }): GstNote => {
+    const firm = supplierId ? firms.get(supplierId) : undefined;
+    const stateCode = gstinState(firm?.gstin ?? "") || firm?.stateCode || "";
+    const interState = stateCode !== "" && stateCode !== settings.stateCode;
+    const rates = noteRates(note.lines, (l) => ({ taxablePaise: l.amountPaise - l.taxPaise, ...splitTax(l.taxPaise, interState) }));
+    for (const rate of rates) addTax(into(byRate, `${rate.hsn}|${rate.gstRate}`, () => ({ hsn: rate.hsn, gstRate: rate.gstRate, ...noTax() })), less(rate));
+    return {
+      key: note.returnNo,
+      noteNo: note.returnNo,
+      date: note.date,
+      againstNo: billNo || purchaseNo,
+      ref: encryptId(note.purchaseId),
+      name: firm?.name ?? "No supplier",
+      gstin: firm?.gstin ?? "",
+      stateCode: stateCode || settings.stateCode,
+      totalPaise: note.totalPaise,
+      rates,
+      ...taxOf(rates),
+    };
+  });
+  return { rows, notes, byRate: [...byRate.values()].sort(byHsnThenRate) };
 }
 
 export async function gstReport(range: ReportQuery): Promise<GstReport> {

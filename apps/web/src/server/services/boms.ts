@@ -126,6 +126,7 @@ function toRow(row: Row, book: StockBook, settings: Settings): BomRow {
     productId: row.productId,
     packKey: row.packKey,
     name: row.kind === "packing" ? packKeyLabel(row.packKey!, book.catalogue) : (product?.name ?? "Removed item"),
+    code: row.kind === "packing" ? "" : (product?.code ?? ""),
     group: row.kind === "packing" ? "Packing" : product ? (CATEGORY_LABELS[product.category as Category] ?? product.category) : "",
     unit,
     outputQty: row.outputQty,

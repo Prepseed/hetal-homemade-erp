@@ -8,26 +8,32 @@
  *   - nothing leaves with money due, except a delivery marked "collect on delivery".
  */
 import {
+  CREDIT_NOTE,
   CHECK_ITEMS,
-  DELIVERY_PAYMENT_METHODS,
+  NO_ORDER_EXTRAS,
+  DELIVERY_PAYMENT_METHODS, PAYMENT_METHOD_LABELS,
   WALK_IN_PHONE,
   addDays,
   bookedListPrice,
+  compositionKey,
   describeLine,
   formatDay,
   formatMoney,
   gstinState,
+  hasOwnPrice,
   isLateRequest,
   itemsTotal,
   mayCancelBill,
   onPortal,
   priceLines,
   priceMoved,
+  stampPrices,
   timeLabel,
   todayIso,
   totalBoxes,
   unitPrice,
   validateLines,
+  whollyFree,
   type Catalogue,
   type DeliveryInfo,
   type DeliveryStatus,
@@ -37,6 +43,8 @@ import {
   type orderActionSchema,
   type OrderCreate,
   type OrderDetail,
+  type OrderExtras,
+  type OrderLine,
   type OrderSource,
   type OrderStatus,
   type OrderSummary,
@@ -48,19 +56,23 @@ import {
   type PricedLine,
   type Settings,
   type Stages,
+  type StoredOrderExtras,
 } from "@hetal/core";
 import type { z } from "zod";
 import { and, asc, desc, eq, gte, ilike, inArray, isNull, lte, ne, or, type SQL } from "drizzle-orm";
 import type { AuthUser } from "../auth/sessions";
 import { encryptId } from "../crypto/idParam";
 import { db, type Executor, type Tx } from "../db/client";
-import { customers, invoices, orderEvents, orders, payments } from "../db/schema";
+import { customers, invoices, orderEvents, orders, payments, salesReturns } from "../db/schema";
 import { conflict, forbidden, invalid, notFound } from "../http/errors";
 import { changed, notice, noticeUser } from "../realtime";
+import { mustBeApproved, noteApproval, requireApproval, standing, stillApproved } from "./approvals";
 import { audit, diff, type FieldSpec } from "./audit";
 import { activeOnly, getCatalogue } from "./catalogue";
 import { warnOnVoid } from "./compliance";
+import { priceNotes } from "./givenAway";
 import { approvalNotice, deliveryNotice, draftNotice, orderPath } from "./notices";
+import { checkCoupon } from "./offers";
 import { activePerson } from "./people";
 import { priceHistory } from "./priceHistory";
 import { cancelPromises, movePromises, promisesFor, settlePromises } from "./promises";
@@ -85,6 +97,16 @@ export const staff = (user: AuthUser): Actor => ({ name: user.name, user });
 function need(actor: Actor, permission: Permission): void {
   if (!actor.user?.permissions.includes(permission)) throw forbidden();
 }
+
+/** Giving something free, or typing a price, is for those who bill. */
+function needBiller(actor: Actor): void {
+  if (!actor.user?.permissions.some((p) => p === "billing" || p === "pos")) throw forbidden("Only someone who bills can set a price or give an item free");
+}
+
+/** What is free, and what is priced by hand, as text to compare: changing either is billing's matter. */
+const freeOn = (lines: readonly OrderLine[]) => lines.filter((l) => l.complimentary).map((l) => `${compositionKey(l)}×${l.boxes}`).sort().join();
+const ownPricesOn = (lines: readonly OrderLine[]) => lines.filter((l) => !l.complimentary && l.ownPricePaise).map((l) => `${compositionKey(l)}@${l.ownPricePaise}`).sort().join();
+const couponOn = (lines: readonly PricedLine[]) => lines.find((l) => l.coupon)?.coupon ?? "";
 
 /* ---------------------------------------------------------------- reading */
 
@@ -111,7 +133,8 @@ export function deliveryOf(o: OrderRow): DeliveryInfo | null {
 }
 
 function stagesOf(o: OrderRow): Stages {
-  const payment: PaymentState = o.paidPaise <= 0 ? "unpaid" : o.paidPaise >= o.totalPaise ? "paid" : "partial";
+  // Nothing is due on an order given free.
+  const payment: PaymentState = o.totalPaise <= 0 || o.paidPaise >= o.totalPaise ? "paid" : o.paidPaise <= 0 ? "unpaid" : "partial";
   return {
     packing: o.packedAt ? "done" : "pending",
     check: o.checkRevision === o.revision && o.checkResult ? (o.checkResult as "passed" | "failed") : "pending",
@@ -151,7 +174,39 @@ export function summarise(o: OrderRow, catalogue: Catalogue): OrderSummary {
     deliveryStatus: deliveryStatusOf(o),
     deliveryPerson: delivery ? (o.handoverAgent ?? "") : "",
     collectOnDelivery: delivery && o.collectOnDelivery,
+    ...(o.extras ? { extras: extrasOf(o) } : {}),
   };
+}
+
+/** What the order says about its contact, purchase order and payment date, blank where nothing was entered. */
+export const extrasOf = (o: Pick<OrderRow, "extras">): OrderExtras => ({ ...NO_ORDER_EXTRAS, ...o.extras });
+
+/** Null when nothing is filled in. */
+const keptExtras = (extras: StoredOrderExtras): StoredOrderExtras | null => (Object.values(extras).some(Boolean) ? extras : null);
+
+/** What billing adds to an order's extras. It is never taken from the request, so an edit carries it over. */
+function addedExtras(stored: StoredOrderExtras | null): Partial<StoredOrderExtras> {
+  const { contactName: _name, contactPhone: _phone, poNumber: _po, poDate: _date, paymentDueDate: _due, ...added }: StoredOrderExtras = stored ?? NO_ORDER_EXTRAS;
+  return added;
+}
+
+/** Why something is free, and the delivery charge waived when everything is. Cleared when nothing is. */
+function freeNote(lines: readonly PricedLine[], reason: string, fulfilment: string, settings: Settings): Partial<StoredOrderExtras> {
+  const waived = fulfilment === "delivery" && whollyFree(lines) ? settings.deliveryFeePaise : 0;
+  return { complimentaryReason: lines.some((l) => l.complimentary) ? reason : undefined, complimentaryDeliveryPaise: waived || undefined };
+}
+
+/** For the order's history. The contact's name and number are not repeated there. */
+function extrasSummary(before: OrderExtras, after: OrderExtras): string {
+  const po = (e: OrderExtras) => [e.poNumber, e.poDate ? `dated ${formatDay(e.poDate)}` : ""].filter(Boolean).join(" ") || "none";
+  const due = (e: OrderExtras) => (e.paymentDueDate ? formatDay(e.paymentDueDate) : "none");
+  return [
+    before.contactName !== after.contactName || before.contactPhone !== after.contactPhone ? "contact person changed" : "",
+    po(before) !== po(after) ? `PO: ${po(before)} → ${po(after)}` : "",
+    before.paymentDueDate !== after.paymentDueDate ? `payment due: ${due(before)} → ${due(after)}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
 }
 
 export interface ListFilter {
@@ -257,6 +312,7 @@ async function priceChecks(lines: PricedLine[], catalogue: Catalogue): Promise<P
       listAtBookingPaise: bookedListPrice(line),
       listNowPaise: unitPrice(line, catalogue),
       offerName: line.offerName ?? "",
+      ...(line.complimentary ? { complimentary: true } : hasOwnPrice(line) ? { ownPrice: true } : {}),
       differs: priceMoved(line, catalogue),
       history: (line.kind === "special" ? boxes : sweets).filter((c) => mine.has(c.recordId)).map(({ recordId: _, ...change }) => change),
     };
@@ -283,6 +339,7 @@ export async function getOrder(id: string): Promise<OrderDetail> {
     itemsTotalPaise: o.itemsTotalPaise,
     deliveryFeePaise: o.deliveryFeePaise,
     discountReason: o.discountReason ?? "",
+    complimentaryReason: o.extras?.complimentaryReason ?? "",
     customerRef: encryptId(o.customerId),
     billing: o.billing ?? null,
     priceChecks: await priceChecks(o.lines, catalogue),
@@ -295,7 +352,9 @@ export async function getOrder(id: string): Promise<OrderDetail> {
       o.checkRevision === o.revision && o.checkResult && o.checkedAt
         ? { result: o.checkResult as "passed" | "failed", by: o.checkedBy ?? "", at: o.checkedAt.toISOString(), notes: o.checkNotes ?? "" }
         : null,
-    payments: paid.map((p) => ({
+    returnedPaise: paid.reduce((sum, p) => sum + (p.method === CREDIT_NOTE ? p.amountPaise : 0), 0),
+    // A credit note is not money: it is shown with the credit notes.
+    payments: paid.filter((p) => p.method !== CREDIT_NOTE).map((p) => ({
       id: p.id,
       method: p.method as PaymentMethod,
       amountPaise: p.amountPaise,
@@ -341,6 +400,9 @@ async function voidInvoice(tx: Tx, o: OrderRow, actor: Actor, reason: string): P
 /** Before an invoice is made again. What stands on a government portal is cancelled there first. */
 async function voidForRemake(tx: Tx, o: OrderRow, actor: Actor): Promise<(() => void) | undefined> {
   if (!o.invoiceNo) throw conflict("There is no invoice to make again");
+  // A credit note names the invoice it corrects.
+  const [note] = await tx.select({ no: salesReturns.returnNo }).from(salesReturns).where(eq(salesReturns.orderId, o.id)).limit(1);
+  if (note) throw conflict(`Credit note ${note.no} was given against this invoice, so it cannot be made again`);
   const [current] = await tx.select({ at: invoices.createdAt, compliance: invoices.compliance }).from(invoices).where(and(eq(invoices.orderId, o.id), isNull(invoices.voidedAt))).for("update");
   if (current && !mayCancelBill(current.at, actor.user?.permissions.includes("approve.management") ?? false)) throw forbidden("Only a manager can redo an invoice from an earlier day");
   if (onPortal(current?.compliance).some((item) => item !== "file")) throw conflict("Cancel its IRN and e-way bill on the portal and mark them cancelled here first");
@@ -354,7 +416,8 @@ function money(lines: PricedLine[], fulfilment: string, settings: Settings, disc
     const message = `The discount cannot be more than the items total, ${formatMoney(items)}`;
     throw invalid(message, { discountPaise: message });
   }
-  const fee = fulfilment === "delivery" ? settings.deliveryFeePaise : 0;
+  // Nothing is charged for an order given wholly free, its delivery included.
+  const fee = fulfilment === "delivery" && !whollyFree(lines) ? settings.deliveryFeePaise : 0;
   return { boxes: totalBoxes(lines), itemsTotalPaise: items, deliveryFeePaise: fee, discountPaise, totalPaise: items - discountPaise + fee };
 }
 
@@ -447,11 +510,13 @@ async function amendedCustomer(tx: Tx, o: OrderRow, input: OrderAmend, actor: Ac
 export async function createOrderIn(tx: Tx, input: OrderCreate, actor: Actor): Promise<string> {
   const discount = input.discountPaise;
   if (discount) need(actor, "discounts");
+  if (freeOn(input.lines) || ownPricesOn(input.lines)) needBiller(actor);
   checkDate(input.requiredDate);
   const settings = await getSettings(tx);
   const catalogue = activeOnly(await getCatalogue(tx));
   checkLines(input.lines, catalogue, settings);
-  const lines = priceLines(input.lines, catalogue);
+  const lines = stampPrices(priceLines(input.lines, catalogue, [], input.coupon), [], actor.name);
+  await checkCoupon(input.coupon, lines, catalogue, tx);
   const totals = money(lines, input.fulfilment, settings, discount);
   const orderNo = `HH-${await nextNumber(tx, "order", 1001)}`;
   const customerId = await upsertCustomer(tx, input, actor);
@@ -465,6 +530,7 @@ export async function createOrderIn(tx: Tx, input: OrderCreate, actor: Actor): P
       status: "draft",
       customerId,
       billing,
+      extras: keptExtras({ ...NO_ORDER_EXTRAS, ...input.extras, ...freeNote(lines, input.complimentaryReason, input.fulfilment, settings) }),
       customerName: input.customerName,
       phone: input.phone,
       phoneLast4: input.phone.slice(-4),
@@ -482,7 +548,8 @@ export async function createOrderIn(tx: Tx, input: OrderCreate, actor: Actor): P
     .returning({ id: orders.id });
   const given = discount ? ` · discount ${formatMoney(discount)} (${input.discountReason})` : "";
   const byHand = (await attachWritten(tx, created!.id, input, actor.name)) ? " · written by hand" : "";
-  await log(tx, created!.id, actor, "created", `Draft ${orderNo} booked (${input.source})${given}${byHand}`);
+  const priced = priceNotes(lines, input.complimentaryReason).map((note) => ` · ${note}`).join("");
+  await log(tx, created!.id, actor, "created", `Draft ${orderNo} booked (${input.source})${given}${priced}${byHand}`);
   return created!.id;
 }
 
@@ -561,6 +628,8 @@ function amendmentSummary(o: OrderRow, lines: PricedLine[], input: OrderAmend): 
   const changes: string[] = [];
   const text = (l: PricedLine[]) => l.map((x) => `${x.boxes} × ${x.title}`).join(", ");
   if (stable(o.lines) !== stable(lines)) changes.push(text(o.lines) === text(lines) ? "item details changed" : `items: ${text(o.lines)} → ${text(lines)}`);
+  const byHand = (l: PricedLine[]) => [freeOn(l), ownPricesOn(l), couponOn(l)].join("/");
+  if (byHand(o.lines) !== byHand(lines)) changes.push(priceNotes(lines, input.complimentaryReason).join(" · ") || "charged at the shop's prices again");
   if (o.requiredDate !== input.requiredDate) changes.push(`date: ${o.requiredDate} → ${input.requiredDate}`);
   if (o.requiredTime !== input.requiredTime) changes.push("time changed");
   if (o.fulfilment !== input.fulfilment) changes.push(`${o.fulfilment} → ${input.fulfilment}`);
@@ -595,6 +664,9 @@ export async function amendOrder(id: string, input: OrderAmend, actor: Actor): P
     const discount = input.discountPaise;
     const discountReason = discount ? input.discountReason : "";
     if (discount !== (o.discountPaise ?? 0) || discountReason !== (o.discountReason ?? "")) need(actor, "discounts");
+    const reasonBefore = o.extras?.complimentaryReason ?? "";
+    const freeReason = input.lines.some((l) => l.complimentary) ? input.complimentaryReason : "";
+    if (freeOn(o.lines) !== freeOn(input.lines) || ownPricesOn(o.lines) !== ownPricesOn(input.lines) || freeReason !== reasonBefore) needBiller(actor);
 
     const settings = await getSettings(tx);
     const catalogue = await getCatalogue(tx);
@@ -607,30 +679,43 @@ export async function amendOrder(id: string, input: OrderAmend, actor: Actor): P
       boxTypes: catalogue.boxTypes.filter((b) => b.isActive || used.has(b.id)),
     };
     checkLines(input.lines, usable, settings);
-    const lines = priceLines(input.lines, usable, o.lines);
+    const lines = stampPrices(priceLines(input.lines, usable, o.lines, input.coupon), o.lines, actor.name);
+    // A code already on the order is not asked about again: it may have ended since.
+    if (input.coupon !== couponOn(o.lines)) await checkCoupon(input.coupon, lines, usable, tx);
     const billing = input.billing === undefined ? businessBuyer(o.billing) : businessBuyer(input.billing);
     const rebilled = stable(businessBuyer(o.billing)) !== stable(billing);
     const billedTo = billing ? `billed to ${billing.company} (${billing.gstin})` : "billed as a cash customer";
+    const typed = input.extras ?? extrasOf(o);
+    const extras: StoredOrderExtras = { ...NO_ORDER_EXTRAS, ...typed, ...addedExtras(o.extras) };
+    const noted = [extrasSummary(extrasOf(o), typed), freeReason && freeReason !== reasonBefore ? `free because: ${freeReason}` : ""].filter(Boolean).join("; ");
     const changes = amendmentSummary(o, lines, input);
     if (!changes) {
-      // Only who it is billed to: nothing to pack or check again, but an invoice made out to the old details is cancelled.
-      if (!rebilled) return;
-      if (o.invoiceNo) tellBilling = await voidInvoice(tx, o, actor, "Billing details changed");
-      await update(tx, o.id, { billing, invoiceNo: null });
-      await log(tx, o.id, actor, "amended", [billedTo, o.invoiceNo ? `invoice ${o.invoiceNo} voided` : ""].filter(Boolean).join(" · "));
-      await keepBusiness(tx, o.customerId, billing, actor);
+      // Nothing to pack or check again. An invoice made out to other billing details is cancelled; the contact,
+      // purchase order and payment date are read from the order each time it is printed.
+      if (!rebilled && !noted) return;
+      if (rebilled && o.invoiceNo) tellBilling = await voidInvoice(tx, o, actor, "Billing details changed");
+      await update(tx, o.id, { extras: keptExtras({ ...extras, complimentaryReason: freeReason || undefined }), ...(rebilled ? { billing, invoiceNo: null } : {}) });
+      const said = [rebilled ? billedTo : "", noted, rebilled && o.invoiceNo ? `invoice ${o.invoiceNo} voided` : ""].filter(Boolean).join(" · ");
+      await log(tx, o.id, actor, "amended", input.changeNote ? `${said} (${input.changeNote})` : said);
+      if (rebilled) await keepBusiness(tx, o.customerId, billing, actor);
       return;
     }
     const totals = money(lines, input.fulfilment, settings, discount);
+    // Past confirmation, a price, discount or free item typed by hand needs approving as it is saved.
+    const priced = { lines, ...totals };
+    const gate = mustBeApproved(o.status)
+      ? await requireApproval(tx, { user: actor.user, approvalId: input.approvalId, context: `order:${o.id}`, priced, ok: standing(o) })
+      : { priceOk: stillApproved(priced, o.priceOk), approval: null };
     const customerId = await amendedCustomer(tx, o, input, actor);
     if (rebilled) await keepBusiness(tx, customerId, billing, actor);
-    const summary = [changes, rebilled ? billedTo : ""].filter(Boolean).join("; ");
+    const summary = [changes, noted, rebilled ? billedTo : ""].filter(Boolean).join("; ");
     tellBilling = await applyAmendment(tx, o, actor, {
       lines,
       type: "amended",
       summary: input.changeNote ? `${summary} (${input.changeNote})` : summary,
       set: {
         billing,
+        extras: keptExtras({ ...extras, ...freeNote(lines, freeReason, input.fulfilment, settings) }),
         customerId,
         customerName: input.customerName,
         phone: input.phone,
@@ -642,9 +727,11 @@ export async function amendOrder(id: string, input: OrderAmend, actor: Actor): P
         notes: input.notes || null,
         ...totals,
         discountReason: discountReason || null,
+        priceOk: gate.priceOk,
         ...(input.fulfilment === "delivery" ? {} : NO_DELIVERY),
       },
     });
+    await noteApproval(tx, byActor(actor), { orderId: o.id, module: "order", label: o.orderNo }, gate.approval);
     needsApprovalAgain = o.status !== "draft" && isLateRequest(input.requiredDate, todayIso(), settings.lateOrderDays);
     if (customerId !== o.customerId) await movePromises(tx, o.id, customerId);
     if (totals.totalPaise <= o.paidPaise) await cancelPromises(tx, o.id, actor.name, "nothing is left to pay");
@@ -665,6 +752,7 @@ const ACTION_PERMISSION: Record<Action["action"], Permission> = {
   hold: "orders.write",
   release: "orders.write",
   cancel: "orders.cancel",
+  refund: "billing",
   approve: "orders.view",
   pack: "packing",
   check: "check",
@@ -676,6 +764,9 @@ const ACTION_PERMISSION: Record<Action["action"], Permission> = {
   handover: "billing",
   substitute: "orders.write",
   printed: "orders.view",
+  details: "orders.write",
+  // Checked again inside: whoever bills.
+  price: "orders.view",
 };
 
 /** Confirmed and not cancelled. Money and the door still matter after an order has left. */
@@ -733,8 +824,24 @@ async function receive(tx: Tx, o: OrderRow, actor: Actor, received: Received, fi
   });
   await update(tx, o.id, { paidPaise });
   const by = channel === "delivery" ? ` on delivery, collected by ${collector.name}` : collector.name !== actor.name ? `, collected by ${collector.name}` : "";
-  await log(tx, o.id, actor, "payment", `Received ${formatMoney(amountPaise)} by ${method.toUpperCase()}${by}`);
+  await log(tx, o.id, actor, "payment", `Received ${formatMoney(amountPaise)} by ${PAYMENT_METHOD_LABELS[method]}${by}`);
   await settlePromises(tx, { id: o.id, totalPaise: o.totalPaise, paidPaise }, actor.name);
+}
+
+/** Money on a cancelled order goes back: a negative payment, so the day's money and the books come out right. */
+async function giveBack(tx: Tx, o: OrderRow, actor: Actor, method: PaymentMethod, amountPaise: number, reference: string): Promise<void> {
+  await tx.insert(payments).values({
+    orderId: o.id,
+    method,
+    amountPaise: -amountPaise,
+    reference: reference || `Cancelled ${o.orderNo}`,
+    receivedBy: actor.name,
+    channel: "store",
+    collectedBy: actor.name,
+    collectedByUserId: actor.user?.id ?? null,
+  });
+  await update(tx, o.id, { paidPaise: o.paidPaise - amountPaise });
+  await log(tx, o.id, actor, "payment", `Gave back ${formatMoney(amountPaise)} by ${PAYMENT_METHOD_LABELS[method]}`);
 }
 
 /**
@@ -762,6 +869,16 @@ async function perform(tx: Tx, o: OrderRow, action: Action, actor: Actor): Promi
       if (o.requiredDate < todayIso()) throw conflict("The required date is in the past. Change the date first.");
       if (o.fulfilment === "delivery" && !action.deliveryFeasible) throw invalid("Check that we can deliver to this address", { deliveryFeasible: "Required" });
       checkLines(o.lines, await getCatalogue(tx), settings);
+      // A draft may hold prices typed by hand; it is not confirmed until an administrator has approved them.
+      const { priceOk, approval } = await requireApproval(tx, {
+        user: actor.user,
+        approvalId: action.approvalId,
+        context: `order:${o.id}`,
+        priced: { lines: o.lines, discountPaise: o.discountPaise ?? 0, itemsTotalPaise: o.itemsTotalPaise, totalPaise: o.totalPaise },
+        ok: standing(o),
+      });
+      await update(tx, o.id, { priceOk });
+      await noteApproval(tx, byActor(actor), { orderId: o.id, module: "order", label: o.orderNo }, approval);
       const late = isLateRequest(o.requiredDate, todayIso(), settings.lateOrderDays);
       const approved = Boolean(o.productionAt && o.managementAt);
       if (late && !approved) {
@@ -805,9 +922,21 @@ async function perform(tx: Tx, o: OrderRow, action: Action, actor: Actor): Promi
       assertOpen(o);
       const tell = o.invoiceNo ? await voidInvoice(tx, o, actor, "Order cancelled") : undefined;
       await update(tx, o.id, { status: "cancelled", invoiceNo: null });
-      await log(tx, o.id, actor, "cancelled", `Cancelled: ${action.reason}${o.paidPaise > 0 ? ` · refund ${formatMoney(o.paidPaise)} by hand` : ""}`);
+      const held = o.paidPaise > 0 && !action.refundMethod ? ` · ${formatMoney(o.paidPaise)} still to be given back` : "";
+      await log(tx, o.id, actor, "cancelled", `Cancelled: ${action.reason}${held}`);
       await cancelPromises(tx, o.id, actor.name, "the order was cancelled");
+      if (action.refundMethod && o.paidPaise > 0) {
+        need(actor, "billing");
+        await giveBack(tx, o, actor, action.refundMethod, o.paidPaise, "");
+      }
       return tell;
+    }
+
+    case "refund": {
+      if (o.status !== "cancelled") throw conflict("Money is given back here once an order is cancelled");
+      if (action.amountPaise > o.paidPaise) throw invalid(o.paidPaise > 0 ? `Only ${formatMoney(o.paidPaise)} is held on this order` : "No money is held on this order", { amountPaise: "More than is held" });
+      await giveBack(tx, o, actor, action.method, action.amountPaise, action.reference);
+      return;
     }
 
     case "pack":
@@ -845,7 +974,7 @@ async function perform(tx: Tx, o: OrderRow, action: Action, actor: Actor): Promi
       if (atDoor && !collects) throw invalid("This order is not marked collect on delivery", { channel: "Not collected on delivery" });
       if (atDoor && !o.handoverAt && o.deliveryStatus !== "failed") throw conflict("This order has not gone out for delivery yet");
       if (delivery && !collects && !DELIVERY_PAYMENT_METHODS.includes(action.method)) {
-        throw invalid("Delivery orders are not paid in cash", { method: "Choose Paytm, UPI or card" });
+        throw invalid("Delivery orders are not paid in cash", { method: "Choose a way of paying other than cash" });
       }
       const collector = atDoor
         ? doorCollector(o, actor, action.collectedBy)
@@ -974,12 +1103,18 @@ async function perform(tx: Tx, o: OrderRow, action: Action, actor: Actor): Promi
         return { ...next, ...describeLine(next, catalogue) };
       });
       checkLines(swapped, catalogue, settings);
+      // What was approved was what the line had on it: other sweets free, or at that price, need approving again.
+      const priced = { lines: swapped, discountPaise: o.discountPaise ?? 0, itemsTotalPaise: o.itemsTotalPaise, totalPaise: o.totalPaise };
+      const gate = mustBeApproved(o.status)
+        ? await requireApproval(tx, { user: actor.user, approvalId: action.approvalId, context: `order:${o.id}`, priced, ok: standing(o) })
+        : { priceOk: stillApproved(priced, o.priceOk), approval: null };
       const tell = await applyAmendment(tx, o, actor, {
         lines: swapped,
         type: "substituted",
-        set: {},
+        set: { priceOk: gate.priceOk },
         summary: `${from.name} → ${to.name}, approved by ${action.approvedBy}`,
       });
+      await noteApproval(tx, byActor(actor), { orderId: o.id, module: "order", label: o.orderNo }, gate.approval);
       if (o.status !== "draft" && isLateRequest(o.requiredDate, todayIso(), settings.lateOrderDays)) {
         return () => {
           tell?.();
@@ -992,6 +1127,56 @@ async function perform(tx: Tx, o: OrderRow, action: Action, actor: Actor): Promi
     case "printed":
       await update(tx, o.id, { printedRevision: o.revision });
       return;
+
+    case "details": {
+      if (o.status === "cancelled") throw conflict("This order is cancelled");
+      const noted = extrasSummary(extrasOf(o), action.extras);
+      if (!noted) return;
+      await update(tx, o.id, { extras: keptExtras({ ...NO_ORDER_EXTRAS, ...action.extras, ...addedExtras(o.extras) }) });
+      await log(tx, o.id, actor, "amended", noted);
+      return;
+    }
+
+    case "price": {
+      needBiller(actor);
+      assertOpen(o);
+      if (o.invoiceNo) throw conflict("The invoice is already made. Change the order to change a price.");
+      const wanted = new Map(action.prices.map((p) => [p.lineId, p.ownPricePaise]));
+      for (const [lineId, price] of wanted) {
+        const line = o.lines.find((l) => l.id === lineId);
+        if (!line) throw notFound("That item");
+        if (price && line.complimentary) throw invalid(`${line.title} is free: it has no price to set`);
+      }
+      const asked = o.lines.map((l) => (wanted.has(l.id) ? { ...l, ownPricePaise: wanted.get(l.id) } : l));
+      const lines = stampPrices(priceLines(asked, await getCatalogue(tx), o.lines, couponOn(o.lines)), o.lines, actor.name);
+      const changes = lines.flatMap((l, i) => {
+        const was = o.lines[i]!.unitPricePaise;
+        return l.unitPricePaise === was ? [] : [`${l.title} ${formatMoney(was)} → ${formatMoney(l.unitPricePaise)}`];
+      });
+      if (!changes.length) return;
+      const itemsTotalPaise = itemsTotal(lines);
+      const discount = o.discountPaise ?? 0;
+      if (discount > itemsTotalPaise) throw invalid(`The discount of ${formatMoney(discount)} is more than the items would come to`);
+      const totalPaise = itemsTotalPaise - discount + o.deliveryFeePaise;
+      if (totalPaise < o.paidPaise) throw conflict(`${formatMoney(o.paidPaise)} has been taken already: the total cannot go below that`);
+      const priced = { lines, discountPaise: discount, itemsTotalPaise, totalPaise };
+      const gate = mustBeApproved(o.status)
+        ? await requireApproval(tx, { user: actor.user, approvalId: action.approvalId, context: `order:${o.id}`, priced, ok: standing(o) })
+        : { priceOk: stillApproved(priced, o.priceOk), approval: null };
+      await noteApproval(tx, byActor(actor), { orderId: o.id, module: "order", label: o.orderNo }, gate.approval);
+      await update(tx, o.id, {
+        priceOk: gate.priceOk,
+        lines,
+        itemsTotalPaise,
+        totalPaise,
+        // A new revision, so a form opened before this cannot save over it. The goods are the same: the check stands.
+        revision: o.revision + 1,
+        ...(o.checkRevision === o.revision ? { checkRevision: o.revision + 1 } : {}),
+      });
+      await log(tx, o.id, actor, "amended", `Price at billing: ${changes.join(", ")}`, { revision: o.revision, lines: o.lines, totalPaise: o.totalPaise });
+      if (totalPaise <= o.paidPaise) await cancelPromises(tx, o.id, actor.name, "nothing is left to pay");
+      return;
+    }
   }
 }
 

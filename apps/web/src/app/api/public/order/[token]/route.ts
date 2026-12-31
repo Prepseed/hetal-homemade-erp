@@ -16,7 +16,9 @@ export const GET = route(
     limit(ip);
     const link = await readOrderLink(params.token ?? "");
     const { businessName, phone, deliveryFeePaise, mixed250MoreThanBoxes } = await getSettings();
-    return { ...link, catalogue: activeOnly(await getCatalogue()), business: { businessName, phone, deliveryFeePaise, mixed250MoreThanBoxes } };
+    const catalogue = activeOnly(await getCatalogue());
+    // The public form takes no coupons, and the codes are the shop's to hand out.
+    return { ...link, catalogue: { ...catalogue, offers: catalogue.offers?.filter((o) => !o.code) }, business: { businessName, phone, deliveryFeePaise, mixed250MoreThanBoxes } };
   },
   { public: true },
 );

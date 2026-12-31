@@ -3,6 +3,9 @@
  * stays put, money and dates as real Excel values, and prints landscape on one page width.
  */
 import {
+  CREDIT_NOTE,
+  PAYMENT_METHODS,
+  PAYMENT_METHOD_LABELS,
   AUDIT_MODULES,
   AUDIT_MODULE_LABELS,
   DELIVERY_STATUS_LABELS,
@@ -12,6 +15,8 @@ import {
   bookedListPrice,
   formatDay,
   formatWeight,
+  hasOwnPrice,
+  ownPriceSaving,
   packLabel,
   todayIso,
   type AuditEntry,
@@ -38,17 +43,23 @@ import { customers, orders, payments } from "../db/schema";
 import { invalid } from "../http/errors";
 import { listAudit } from "./audit";
 import { collections, listDues } from "./collections";
+import { codesById } from "./itemCodes";
 import { productionSheet } from "./kitchen";
 import { MAX_ROWS, finishSheet, generated, limited, onA3, startSheet, tableSheet, writeTable, type Built, type Column, type Doc, type Kind } from "./exportSheet";
 import { batchesBook, gstBook, invoicesBook, purchasesBook, stockValueBook } from "./exportsStock";
+import { advanceBook, monthlyBook, packsBook, platformsBook } from "./exportsSales";
+import { creditNotesBook, debitNotesBook } from "./exportsReturns";
+import { givenAway } from "./givenAway";
+import { balanceSheetBook, dayBookBook, partyDuesBook, profitLossBook, statementBook, trialBalanceBook } from "./exportsAccounts";
 import { manualDiscounts } from "./offers";
+import { creditedByOrder } from "./returnTotals";
 import { DUE_BUCKET_LABELS, ageing, analyse, daysIn, discountShares, dueBucket, incomeOf, lineSaving, offerSaved, parseDate, parseRange, pricingOf } from "./reports";
 import { getSettings } from "./settings";
 
 const STATUS: Record<OrderStatus, string> = { draft: "Draft", on_hold: "On hold", awaiting_approval: "Awaiting approval", confirmed: "Confirmed", cancelled: "Cancelled" };
-const SOURCE: Record<OrderSource, string> = { counter: "Counter", phone: "Phone", whatsapp: "WhatsApp", online: "Online" };
+const SOURCE: Record<OrderSource, string> = { counter: "Counter", phone: "Phone", whatsapp: "WhatsApp", online: "Online", swiggy: "Swiggy", zomato: "Zomato" };
 const FULFILMENT: Record<Fulfilment, string> = { pickup: "Pickup", delivery: "Delivery" };
-const METHOD: Record<PaymentMethod, string> = { cash: "Cash", card: "Card", paytm: "Paytm", upi: "UPI" };
+const METHOD: Record<PaymentMethod, string> = PAYMENT_METHOD_LABELS;
 const LINE_KIND = { single: "Plain", mixed: "Mixed", special: "Special", loose: "Loose" } as const;
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -71,7 +82,7 @@ function period(query: Record<string, string>) {
 
 async function salesBook({ book, business }: Doc, query: Record<string, string>): Promise<Built> {
   const { range, suffix, text } = period(query);
-  const { summary, products, customers: buyers, pricing, pricingDaily } = await analyse(range);
+  const [{ summary, products, customers: buyers, pricing, pricingDaily }, codes] = await Promise.all([analyse(range), codesById()]);
   limited(buyers);
   const heading = (title: string, note = "Confirmed orders, by required date.") => [business, `${title} · ${text}`, `${note} ${generated()}`];
   const { totals, previous } = summary;
@@ -95,12 +106,16 @@ async function salesBook({ book, business }: Doc, query: Record<string, string>)
     [
       measure("Orders", totals.orders, previous.orders),
       measure("Boxes", totals.boxes, previous.boxes),
-      // List value - offer discounts - one-off discounts + delivery fees = sales value.
+      // List value - offer discounts - own prices - one-off discounts + delivery fees = sales value.
       measure("List value", pricing.grossPaise, null, "money"),
       measure("Offer discounts", pricing.offerDiscountPaise, null, "money"),
+      measure("Own prices below list", pricing.ownPriceDiscountPaise, null, "money"),
       measure("One-off discounts", pricing.manualDiscountPaise, null, "money"),
       measure("Delivery fees", pricing.deliveryFeePaise, null, "money"),
       measure("Sales value", totals.valuePaise, previous.valuePaise, "money"),
+      // Credit notes dated in the period, whenever the goods were sold.
+      measure("Returns (credit notes)", totals.returnedPaise, previous.returnedPaise, "money"),
+      measure("Sales after returns", totals.valuePaise - totals.returnedPaise, previous.valuePaise - previous.returnedPaise, "money"),
       // Both are part of the figures above, not extra to them.
       measure("Counter bills", totals.counterOrders),
       measure("Counter sales", totals.counterPaise, null, "money"),
@@ -155,9 +170,12 @@ async function salesBook({ book, business }: Doc, query: Record<string, string>)
       { header: "Boxes", width: 10, kind: "int", value: (d) => d.boxes, sum: true },
       { header: "List value", width: 17, kind: "money", value: (d) => d.grossPaise, sum: true },
       { header: "Offer discounts", width: 15, kind: "money", value: (d) => d.offerDiscountPaise, sum: true },
+      { header: "Own prices below list", width: 15, kind: "money", value: (d) => d.ownPriceDiscountPaise, sum: true },
       { header: "One-off discounts", width: 15, kind: "money", value: (d) => d.manualDiscountPaise, sum: true },
       { header: "Delivery fees", width: 14, kind: "money", value: (d) => d.deliveryFeePaise, sum: true },
       { header: "Sales value", width: 18, kind: "money", value: (d) => d.valuePaise, sum: true },
+      { header: "Returns", width: 14, kind: "money", value: (d) => d.returnedPaise, sum: true },
+      { header: "Sales after returns", width: 18, kind: "money", value: (d) => d.valuePaise - d.returnedPaise, sum: true },
     ],
     days,
     { totals: [{ label: "Total" }] },
@@ -169,6 +187,7 @@ async function salesBook({ book, business }: Doc, query: Record<string, string>)
     "Sweets",
     heading("Sales by sweet", itemsNote),
     [
+      { header: "Code", width: 10, value: (p) => codes.get(p.productId) ?? "" },
       { header: "Sweet", width: 32, value: (p) => p.name },
       { header: "Category", width: 14, value: (p) => capital(p.category) },
       { header: "Plain boxes", width: 13, kind: "int", value: (p) => p.plainBoxes, sum: true },
@@ -236,6 +255,7 @@ async function ordersBook({ book, business }: Doc, query: Record<string, string>
   const rows = limited(
     await db()
       .select({
+        id: orders.id,
         orderNo: orders.orderNo,
         source: orders.source,
         status: orders.status,
@@ -276,6 +296,8 @@ async function ordersBook({ book, business }: Doc, query: Record<string, string>
       .limit(MAX_ROWS + 1),
   );
   type Row = (typeof rows)[number];
+  const credited = await creditedByOrder();
+  const returned = (o: Row) => credited.get(o.id) ?? 0;
 
   tableSheet<Row>(
     book,
@@ -292,18 +314,20 @@ async function ordersBook({ book, business }: Doc, query: Record<string, string>
       { header: "Sold as", width: 12, value: (o) => soldAs(o.channel) },
       { header: "Fulfilment", width: 11, value: (o) => FULFILMENT[o.fulfilment as Fulfilment] },
       { header: "Address", width: 34, value: (o) => o.address },
-      { header: "Items", width: 44, value: (o) => o.lines.map((l) => `${l.boxes} × ${l.title}`).join(", ") },
+      { header: "Items", width: 44, value: (o) => o.lines.map((l) => `${l.boxes} × ${l.title}${l.complimentary ? " (free)" : ""}`).join(", ") },
       { header: "Boxes", width: 8, kind: "int", value: (o) => o.boxes, sum: true },
-      // List value - offer discount = items value; items value - discount + delivery fee = total.
+      // List value - offer discount - own prices = items value; items value - discount + delivery fee = total.
       { header: "List value", width: 15, kind: "money", value: (o) => pricingOf(o).grossPaise, sum: true },
       { header: "Offer discount", width: 14, kind: "money", value: (o) => offerSaved(o.lines), sum: true },
+      { header: "Own prices below list", width: 14, kind: "money", value: (o) => ownPriceSaving(o.lines), sum: true },
       { header: "Items value", width: 15, kind: "money", value: (o) => o.itemsTotalPaise, sum: true },
       { header: "Discount", width: 13, kind: "money", value: (o) => o.discountPaise ?? 0, sum: true },
       { header: "Delivery fee", width: 13, kind: "money", value: (o) => o.deliveryFeePaise, sum: true },
       { header: "Total", width: 15, kind: "money", value: (o) => o.totalPaise, sum: true },
-      { header: "Paid", width: 15, kind: "money", value: (o) => o.paidPaise, sum: true },
+      { header: "Paid", width: 15, kind: "money", value: (o) => o.paidPaise - returned(o), sum: true },
+      { header: "Returned", width: 13, kind: "money", value: returned, sum: true },
       { header: "Balance", width: 15, kind: "money", value: (o) => (o.status === "cancelled" ? 0 : Math.max(0, o.totalPaise - o.paidPaise)), sum: true },
-      { header: "Payment", width: 11, value: (o) => (o.paidPaise <= 0 ? "Unpaid" : o.paidPaise >= o.totalPaise ? "Paid" : "Part paid") },
+      { header: "Payment", width: 11, value: (o) => (o.totalPaise <= 0 ? "No charge" : o.paidPaise <= 0 ? "Unpaid" : o.paidPaise >= o.totalPaise ? "Paid" : "Part paid") },
       { header: "Offers", width: 22, value: (o) => [...new Set(o.lines.map((l) => l.offerName).filter(Boolean))].join(", ") },
       { header: "Discount reason", width: 26, value: (o) => (o.discountPaise ? o.discountReason : "") },
       {
@@ -351,6 +375,7 @@ async function itemsBook({ book, business }: Doc, query: Record<string, string>)
     }),
   );
   type Row = (typeof rows)[number];
+  const codes = await codesById();
 
   tableSheet<Row>(
     book,
@@ -363,6 +388,7 @@ async function itemsBook({ book, business }: Doc, query: Record<string, string>)
       { header: "Customer", width: 24, value: (r) => r.order.customerName },
       { header: "Fulfilment", width: 11, value: (r) => FULFILMENT[r.order.fulfilment as Fulfilment] },
       { header: "Sold as", width: 12, value: (r) => soldAs(r.order.channel) },
+      { header: "Code", width: 10, value: (r) => codes.get(r.line.productId ?? "") ?? "" },
       { header: "Item", width: 30, value: (r) => r.line.title },
       { header: "Varieties", width: 40, value: (r) => r.line.detail },
       { header: "Type", width: 9, value: (r) => LINE_KIND[r.line.kind] },
@@ -371,6 +397,7 @@ async function itemsBook({ book, business }: Doc, query: Record<string, string>)
       { header: "List price per box", width: 15, kind: "money", value: (r) => bookedListPrice(r.line) },
       { header: "Offer", width: 20, value: (r) => r.line.offerName ?? "" },
       { header: "Price per box", width: 15, kind: "money", value: (r) => r.line.unitPricePaise },
+      { header: "Free or own price", width: 14, value: (r) => (r.line.complimentary ? "Complimentary" : hasOwnPrice(r.line) ? "Own price" : "") },
       { header: "Offer discount", width: 14, kind: "money", value: (r) => lineSaving(r.line), sum: true },
       { header: "Value", width: 15, kind: "money", value: (r) => r.line.unitPricePaise * r.line.boxes, sum: true },
       { header: "Discount", width: 13, kind: "money", value: (r) => r.off, sum: true },
@@ -408,7 +435,8 @@ async function paymentsBook({ book, business }: Doc, query: Record<string, strin
       })
       .from(payments)
       .innerJoin(orders, eq(orders.id, payments.orderId))
-      .where(inRange)
+      // A credit note is not money received.
+      .where(and(inRange, ne(payments.method, CREDIT_NOTE)))
       .orderBy(asc(payments.createdAt))
       .limit(MAX_ROWS + 1),
   );
@@ -536,6 +564,7 @@ async function productionBook({ book, business }: Doc, query: Record<string, str
 
   const columns: Column<SheetRow>[] = [
     { header: "Sweet", width: 30, value: (r) => r.name },
+    { header: "Code", width: 10, value: (r) => r.code },
     { header: "Category", width: 12, value: (r) => capital(r.category) },
     { header: "250 g boxes", width: 9, kind: "int", value: (r) => count(r.boxes250), sum: true },
     { header: "300 g boxes", width: 9, kind: "int", value: (r) => count(r.boxes300), sum: true },
@@ -660,10 +689,7 @@ async function collectionsBook({ book, business }: Doc, query: Record<string, st
     heading("Collections by day"),
     [
       { header: "Date", width: 16, kind: "date", value: (d) => d.date },
-      { header: "Cash", width: 16, kind: "money", value: (d) => d.cashPaise, sum: true },
-      { header: "Card", width: 16, kind: "money", value: (d) => d.cardPaise, sum: true },
-      { header: "Paytm", width: 16, kind: "money", value: (d) => d.paytmPaise, sum: true },
-      { header: "UPI", width: 16, kind: "money", value: (d) => d.upiPaise, sum: true },
+      ...PAYMENT_METHODS.map((m): Column<Day> => ({ header: METHOD[m], width: 14, kind: "money", value: (d) => d[`${m}Paise`], sum: true })),
       { header: "Total", width: 18, kind: "money", value: (d) => d.totalPaise, sum: true },
     ],
     income.daily,
@@ -708,6 +734,7 @@ async function duesBook({ book, business }: Doc): Promise<Built> {
       { header: "Total", width: 15, kind: "money", value: (d) => d.totalPaise, sum: true },
       { header: "Paid", width: 15, kind: "money", value: (d) => d.paidPaise, sum: true },
       { header: "Balance due", width: 15, kind: "money", value: (d) => d.duePaise, sum: true },
+      { header: "Pay by", width: 14, kind: "date", value: (d) => d.paymentDueDate || null },
       { header: "Handed over", width: 9, value: (d) => yes(d.handedOver) },
       { header: "Collect on delivery", width: 11, value: (d) => yes(d.collectOnDelivery) },
       { header: "Delivery by", width: 18, value: (d) => d.deliveryPerson },
@@ -784,17 +811,17 @@ async function discountsBook({ book, business }: Doc, query: Record<string, stri
     .from(orders)
     .where(and(inRange, ne(orders.status, "cancelled")))
     .orderBy(asc(orders.requiredDate), asc(orders.orderNo));
-  const rows = limited(found.map((o) => ({ ...o, ...pricingOf(o) })).filter((o) => o.offerDiscountPaise || o.manualDiscountPaise));
+  const rows = limited(found.map((o) => ({ ...o, ...pricingOf(o) })).filter((o) => o.offerDiscountPaise || o.ownPriceDiscountPaise || o.manualDiscountPaise));
   // Who gave each one-off discount, worked out the same way as on the Offers screen.
   const givenBy = new Map((await manualDiscounts(parseRange(query))).map((d) => [d.orderNo, d.by]));
   type Row = (typeof rows)[number];
-  const given = (o: Row) => o.offerDiscountPaise + o.manualDiscountPaise;
+  const given = (o: Row) => o.offerDiscountPaise + o.ownPriceDiscountPaise + o.manualDiscountPaise;
   const heading = (title: string, note: string) => [business, `${title} · ${text}`, `${note} ${generated()}`];
 
   tableSheet<Row>(
     book,
     "Discounted orders",
-    heading("Discounts given", "Orders by required date that had an offer or a one-off discount; cancelled ones are left out. The total counts confirmed orders only."),
+    heading("Discounts given", "Orders by required date that had an offer, a typed price or a one-off discount; cancelled ones are left out. The total counts confirmed orders only."),
     [
       { header: "Order no", width: 12, value: (o) => o.orderNo },
       { header: "Required date", width: 14, kind: "date", value: (o) => o.requiredDate },
@@ -804,6 +831,7 @@ async function discountsBook({ book, business }: Doc, query: Record<string, stri
       { header: "List value", width: 15, kind: "money", value: (o) => o.grossPaise, sum: true },
       { header: "Offers", width: 22, value: (o) => [...new Set(o.lines.map((l) => l.offerName).filter(Boolean))].join(", ") },
       { header: "Offer discount", width: 14, kind: "money", value: (o) => o.offerDiscountPaise, sum: true },
+      { header: "Own prices below list", width: 14, kind: "money", value: (o) => o.ownPriceDiscountPaise, sum: true },
       { header: "One-off discount", width: 14, kind: "money", value: (o) => o.manualDiscountPaise, sum: true },
       { header: "Reason", width: 30, value: (o) => (o.manualDiscountPaise ? o.discountReason : "") },
       { header: "Given by", width: 16, value: (o) => givenBy.get(o.orderNo) ?? "" },
@@ -862,6 +890,44 @@ async function discountsBook({ book, business }: Doc, query: Record<string, stri
     ],
     lines,
     { totals: [{ label: "Total (confirmed)", only: CONFIRMED_ONLY }] },
+  );
+
+  const away = await givenAway(parseRange(query));
+  tableSheet(
+    book,
+    "Given free",
+    heading("Given free", "Confirmed orders, by required date, at list price. None of it is counted as sales."),
+    [
+      { header: "Order no", width: 12, value: (r) => r.orderNo },
+      { header: "Required date", width: 14, kind: "date", value: (r) => r.date },
+      { header: "Customer", width: 24, value: (r) => r.customerName },
+      { header: "Items", width: 44, value: (r) => r.items },
+      { header: "Boxes", width: 8, kind: "int", value: (r) => r.boxes, sum: true },
+      { header: "List value", width: 15, kind: "money", value: (r) => r.listPaise, sum: true },
+      { header: "Whole bill", width: 11, value: (r) => yes(r.whole) },
+      { header: "Reason", width: 34, value: (r) => r.reason },
+      { header: "Given by", width: 18, value: (r) => r.by },
+    ],
+    away.free,
+    { totals: [{ label: "Total" }] },
+  );
+  tableSheet(
+    book,
+    "Own prices",
+    heading("Sold at own prices", "Confirmed orders, by required date. Taken off is below zero where the price was raised."),
+    [
+      { header: "Order no", width: 12, value: (r) => r.orderNo },
+      { header: "Required date", width: 14, kind: "date", value: (r) => r.date },
+      { header: "Customer", width: 24, value: (r) => r.customerName },
+      { header: "Item", width: 30, value: (r) => r.item },
+      { header: "Boxes", width: 8, kind: "int", value: (r) => r.boxes, sum: true },
+      { header: "List price per box", width: 15, kind: "money", value: (r) => r.listPaise },
+      { header: "Price per box", width: 15, kind: "money", value: (r) => r.pricePaise },
+      { header: "Taken off", width: 15, kind: "money", value: (r) => r.savedPaise, sum: true },
+      { header: "Set by", width: 18, value: (r) => r.by },
+    ],
+    away.ownPrices,
+    { totals: [{ label: "Total" }] },
   );
 
   return { suffix, rows: rows.length };
@@ -977,6 +1043,18 @@ const BUILDERS: Record<ExportKind, (doc: Doc, query: Record<string, string>) => 
   stock: stockValueBook,
   batches: batchesBook,
   gst: gstBook,
+  advance: advanceBook,
+  packs: packsBook,
+  monthly: monthlyBook,
+  platforms: platformsBook,
+  creditnotes: creditNotesBook,
+  debitnotes: debitNotesBook,
+  daybook: dayBookBook,
+  statement: statementBook,
+  trialbalance: trialBalanceBook,
+  profitloss: profitLossBook,
+  balancesheet: balanceSheetBook,
+  partydues: partyDuesBook,
 };
 
 export async function buildExport(kind: ExportKind, query: Record<string, string>): Promise<ExportFile> {

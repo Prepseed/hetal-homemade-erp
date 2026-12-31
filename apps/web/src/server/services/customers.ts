@@ -10,13 +10,15 @@ import { getCatalogue } from "./catalogue";
 import { collectionsFor } from "./collections";
 import { monthSeries } from "./insights";
 import { promisesFor } from "./promises";
+import { soldOnly } from "./reports";
+import { creditedByOrder } from "./returnTotals";
 import { isUniqueViolation } from "./util";
 
 type Row = typeof customers.$inferSelect;
 type CustomerValues = z.output<typeof customerSchema>;
 
 /** The saved details, with "" wherever nothing was filled in. */
-const details = (r: Row) => ({
+export const customerDetails = (r: Row) => ({
   name: r.name,
   phone: r.phone,
   address: r.address ?? "",
@@ -32,7 +34,7 @@ const details = (r: Row) => ({
 });
 
 /** What the forms send, as it is stored. */
-const stored = (input: CustomerValues) => ({
+export const customerValues = (input: CustomerValues) => ({
   name: input.name,
   address: input.address || null,
   notes: input.notes || null,
@@ -50,7 +52,7 @@ const stored = (input: CustomerValues) => ({
 
 const day = (value: unknown) => (typeof value === "string" && value ? formatDay(value) : "");
 
-const FIELDS: Record<string, FieldSpec> = {
+export const CUSTOMER_FIELDS: Record<string, FieldSpec> = {
   name: { label: "Name" },
   phone: { label: "Mobile" },
   altPhone: { label: "Second mobile" },
@@ -66,7 +68,7 @@ const FIELDS: Record<string, FieldSpec> = {
 };
 
 /** A new record lists only what was filled in: "Person" is just the usual. */
-const created = (r: Row) => ({ ...details(r), kind: r.kind === "business" ? r.kind : undefined });
+const created = (r: Row) => ({ ...customerDetails(r), kind: r.kind === "business" ? r.kind : undefined });
 
 const due = (o: { status: string; totalPaise: number; paidPaise: number }) => (o.status === "confirmed" ? Math.max(0, o.totalPaise - o.paidPaise) : 0);
 
@@ -97,7 +99,7 @@ async function withStats(rows: Row[]): Promise<Customer[]> {
   return rows.map((r) => ({
     id: r.id,
     ref: encryptId(r.id),
-    ...details(r),
+    ...customerDetails(r),
     createdAt: r.createdAt.toISOString(),
     ...(stats.get(r.id) ?? { orderCount: 0, valuePaise: 0, duePaise: 0, lastOrderDate: null }),
   }));
@@ -174,13 +176,17 @@ export async function getCustomer(id: string): Promise<CustomerDetail> {
   const series = monthSeries();
   const favourites = new Map<string, { boxes: number; orders: number }>();
 
+  const credited = await creditedByOrder(booked.map((o) => o.id));
+
   // Sales count confirmed orders, latest first.
-  for (const o of booked) {
+  // What was given free was not bought.
+  for (const o of soldOnly(booked)) {
     if (o.status !== "confirmed") continue;
     totals.orders++;
     totals.boxes += o.boxes;
     totals.valuePaise += o.totalPaise;
-    totals.paidPaise += o.paidPaise;
+    // Money only: what came back is not money paid.
+    totals.paidPaise += o.paidPaise - (credited.get(o.id) ?? 0);
     totals.duePaise += due(o);
     // What they were let off: offers on the items, and any one-off discount.
     totals.discountPaise += offerSavings(o.lines) + (o.discountPaise ?? 0);
@@ -255,9 +261,9 @@ export async function createCustomer(input: z.output<typeof customerCreateSchema
     db().transaction(async (tx) => {
       const [added] = await tx
         .insert(customers)
-        .values({ ...stored(input), phone: input.phone, phoneLast4: input.phone.slice(-4) })
+        .values({ ...customerValues(input), phone: input.phone, phoneLast4: input.phone.slice(-4) })
         .returning();
-      await audit(tx, by, { module: "customer", recordId: added!.id, label: added!.name, action: "Created", changes: diff(null, created(added!), FIELDS) });
+      await audit(tx, by, { module: "customer", recordId: added!.id, label: added!.name, action: "Created", changes: diff(null, created(added!), CUSTOMER_FIELDS) });
       return added!;
     }),
   );
@@ -277,10 +283,10 @@ export async function updateCustomer(id: string, input: CustomerValues, by: By):
       }
       const [after] = await tx
         .update(customers)
-        .set({ ...stored(input), phone, phoneLast4: phone.slice(-4) })
+        .set({ ...customerValues(input), phone, phoneLast4: phone.slice(-4) })
         .where(eq(customers.id, id))
         .returning();
-      const changes = diff(details(before), details(after!), FIELDS);
+      const changes = diff(customerDetails(before), customerDetails(after!), CUSTOMER_FIELDS);
       if (changes.length) {
         await audit(tx, by, { module: "customer", recordId: id, label: after!.name, action: phone === before.phone ? "Details changed" : "Mobile number changed", changes });
       }

@@ -157,34 +157,38 @@ export async function enterStock(entry: Entry, by: By): Promise<{ onHandQty: num
 
 /** Sets the low-stock level of one item or many; what did not change leaves no history. */
 export async function setStockLevels(levels: Levels, by: By): Promise<{ count: number }> {
+  const { count, sweets } = await db().transaction((tx) => writeStockLevels(tx, levels, by));
+  if (count) stockChanged();
+  if (sweets) changed("catalogue");
+  return { count };
+}
+
+/** The same inside a transaction that is already open. `sweets` says the catalogue changed too. */
+export async function writeStockLevels(tx: Tx, levels: Levels, by: By): Promise<{ count: number; sweets: boolean }> {
   // Always in the same order, so two people saving at once cannot wait on each other.
   const wanted = [...new Map(levels.map((l) => [keyOf(l), l])).values()].sort((a, b) => keyOf(a).localeCompare(keyOf(b)));
   let count = 0;
   let sweets = false;
-  await db().transaction(async (tx) => {
-    for (const { kind, itemId, minQty } of wanted) {
-      if (kind === "material") {
-        const [row] = await tx.select().from(materials).where(eq(materials.id, itemId)).for("update");
-        if (!row) throw notFound("That material");
-        if (row.minQty === minQty) continue;
-        await tx.update(materials).set({ minQty }).where(eq(materials.id, itemId));
-        const show = (qty: number | null) => (qty === null ? "" : formatQty(qty, row.unit));
-        await audit(tx, by, { module: "material", recordId: itemId, label: row.name, action: "Low-stock level changed", changes: [{ field: "Low-stock level", from: show(row.minQty), to: show(minQty) }] });
-      } else {
-        const [before] = await tx.select().from(products).where(eq(products.id, itemId)).for("update");
-        if (!before) throw notFound("That item");
-        if ((before.minStockQty ?? null) === minQty) continue;
-        const [after] = await tx.update(products).set({ minStockQty: minQty }).where(eq(products.id, itemId)).returning();
-        // The same history the catalogue keeps, so it shows on the item's own page.
-        await recordProduct(tx, by, before, after!);
-        sweets = true;
-      }
-      count++;
+  for (const { kind, itemId, minQty } of wanted) {
+    if (kind === "material") {
+      const [row] = await tx.select().from(materials).where(eq(materials.id, itemId)).for("update");
+      if (!row) throw notFound("That material");
+      if (row.minQty === minQty) continue;
+      await tx.update(materials).set({ minQty }).where(eq(materials.id, itemId));
+      const show = (qty: number | null) => (qty === null ? "" : formatQty(qty, row.unit));
+      await audit(tx, by, { module: "material", recordId: itemId, label: row.name, action: "Low-stock level changed", changes: [{ field: "Low-stock level", from: show(row.minQty), to: show(minQty) }] });
+    } else {
+      const [before] = await tx.select().from(products).where(eq(products.id, itemId)).for("update");
+      if (!before) throw notFound("That item");
+      if ((before.minStockQty ?? null) === minQty) continue;
+      const [after] = await tx.update(products).set({ minStockQty: minQty }).where(eq(products.id, itemId)).returning();
+      // The same history the catalogue keeps, so it shows on the item's own page.
+      await recordProduct(tx, by, before, after!);
+      sweets = true;
     }
-  });
-  if (count) stockChanged();
-  if (sweets) changed("catalogue");
-  return { count };
+    count++;
+  }
+  return { count, sweets };
 }
 
 /* ---------------------------------------------------------------- history */

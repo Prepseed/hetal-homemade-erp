@@ -3,11 +3,13 @@
  * workbooks all come from `analyse`, so a number on screen and the same number in Excel cannot disagree.
  */
 import {
+  CREDIT_NOTE,
   FULFILMENTS,
   ORDER_SOURCES,
   ORDER_STATUSES,
   PAYMENT_CHANNELS,
   PAYMENT_METHODS,
+  emptyMethodTotals,
   CATEGORIES,
   REPORT_MAX_DAYS,
   WALK_IN_NAME,
@@ -15,7 +17,9 @@ import {
   addDays,
   bookedListPrice,
   isoDate,
+  ownPriceSaving,
   todayIso,
+  totalBoxes,
   type Category,
   type CollectionRow,
   type DueRow,
@@ -27,8 +31,9 @@ import {
 import { and, asc, between, count, eq, gte, isNull, lt, ne, or } from "drizzle-orm";
 import { encryptId } from "../crypto/idParam";
 import { db } from "../db/client";
-import { invoices, orderEvents, orders, payments } from "../db/schema";
+import { invoices, orderEvents, orders, payments, salesReturns } from "../db/schema";
 import { invalid } from "../http/errors";
+import { creditedByOrder, salesReturnsByDate } from "./returnTotals";
 import { getCatalogue } from "./catalogue";
 import { listCollections, listDues } from "./collections";
 import { endOfDay, startOfDay } from "./util";
@@ -103,11 +108,25 @@ export function discountShares(lines: readonly PricedLine[], discountPaise: numb
   return split(Math.min(Math.max(discountPaise ?? 0, 0), sumOf(values, (v) => v)), values);
 }
 
-/** `gross - offer - manual + delivery fee = net`. */
+/**
+ * What was given free is not a sale: free lines are left out of the sales figures, and so is an order with nothing
+ * charged on it. Stock, the kitchen and the report of what was given free still see them.
+ */
+export function soldOnly<T extends { lines: PricedLine[]; boxes: number }>(rows: readonly T[]): T[] {
+  return rows.flatMap((o) => {
+    if (!o.lines.some((l) => l.complimentary)) return [o];
+    const lines = o.lines.filter((l) => !l.complimentary);
+    return lines.length ? [{ ...o, lines, boxes: totalBoxes(lines) }] : [];
+  });
+}
+
+/** `gross - offer - own price - manual + delivery fee = net`. */
 export interface Pricing {
   /** List value of the items. */
   grossPaise: number;
   offerDiscountPaise: number;
+  /** What typed prices took off the list value; below zero when they added to it. */
+  ownPriceDiscountPaise: number;
   manualDiscountPaise: number;
   deliveryFeePaise: number;
   /** What was charged. */
@@ -116,14 +135,16 @@ export interface Pricing {
 
 export function pricingOf(o: { lines: PricedLine[]; itemsTotalPaise: number; discountPaise: number | null; deliveryFeePaise: number; totalPaise: number }): Pricing {
   const offer = offerSaved(o.lines);
-  return { grossPaise: o.itemsTotalPaise + offer, offerDiscountPaise: offer, manualDiscountPaise: o.discountPaise ?? 0, deliveryFeePaise: o.deliveryFeePaise, netPaise: o.totalPaise };
+  const own = ownPriceSaving(o.lines);
+  return { grossPaise: o.itemsTotalPaise + offer + own, offerDiscountPaise: offer, ownPriceDiscountPaise: own, manualDiscountPaise: o.discountPaise ?? 0, deliveryFeePaise: o.deliveryFeePaise, netPaise: o.totalPaise };
 }
 
-const noPricing = (): Pricing => ({ grossPaise: 0, offerDiscountPaise: 0, manualDiscountPaise: 0, deliveryFeePaise: 0, netPaise: 0 });
+const noPricing = (): Pricing => ({ grossPaise: 0, offerDiscountPaise: 0, ownPriceDiscountPaise: 0, manualDiscountPaise: 0, deliveryFeePaise: 0, netPaise: 0 });
 
 function addPricing(into: Pricing, from: Pricing): void {
   into.grossPaise += from.grossPaise;
   into.offerDiscountPaise += from.offerDiscountPaise;
+  into.ownPriceDiscountPaise += from.ownPriceDiscountPaise;
   into.manualDiscountPaise += from.manualDiscountPaise;
   into.deliveryFeePaise += from.deliveryFeePaise;
   into.netPaise += from.netPaise;
@@ -180,10 +201,11 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
   const before = previousRange(range);
   const confirmed = eq(orders.status, "confirmed");
 
-  const [sales, earlier, statuses, received, checks, catalogue] = await Promise.all([
+  const [booked, bookedEarlier, statuses, received, checks, catalogue] = await Promise.all([
     // Only the columns needed.
     db()
       .select({
+        id: orders.id,
         source: orders.source,
         fulfilment: orders.fulfilment,
         requiredDate: orders.requiredDate,
@@ -208,7 +230,7 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
       .where(and(within(range), confirmed))
       .orderBy(asc(orders.requiredDate), asc(orders.createdAt)),
     db()
-      .select({ boxes: orders.boxes, totalPaise: orders.totalPaise, paidPaise: orders.paidPaise })
+      .select({ id: orders.id, lines: orders.lines, boxes: orders.boxes, totalPaise: orders.totalPaise, paidPaise: orders.paidPaise })
       .from(orders)
       .where(and(within(before), confirmed)),
     db().select({ key: orders.status, orders: count() }).from(orders).where(and(within(range), notHeldBill())).groupBy(orders.status),
@@ -216,7 +238,7 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
       .select({ key: payments.method, amountPaise: payments.amountPaise })
       .from(payments)
       .innerJoin(orders, eq(orders.id, payments.orderId))
-      .where(and(within(range), confirmed)),
+      .where(and(within(range), confirmed, ne(payments.method, CREDIT_NOTE))),
     db()
       .select({ id: orderEvents.id })
       .from(orderEvents)
@@ -224,9 +246,17 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
       .where(and(within(range), eq(orderEvents.type, "check_failed"))),
     getCatalogue(),
   ]);
+  const [sales, earlier] = [soldOnly(booked), soldOnly(bookedEarlier)];
+
+  const [returned, returnedEarlier] = await Promise.all([salesReturnsByDate(range.from, range.to), salesReturnsByDate(before.from, before.to)]);
+  const added = (byDate: Map<string, number>) => sumOf([...byDate.values()], (paise) => paise);
+
+  // Collected is money: what credit notes took off is not.
+  const credited = await creditedByOrder();
+  const collected = (o: { id: string; paidPaise: number }) => o.paidPaise - (credited.get(o.id) ?? 0);
 
   const dates = eachDate(range);
-  const daily = new Map(dates.map((date) => [date, { date, orders: 0, boxes: 0, valuePaise: 0, pickup: 0, delivery: 0 }]));
+  const daily = new Map(dates.map((date) => [date, { date, orders: 0, boxes: 0, valuePaise: 0, returnedPaise: returned.get(date) ?? 0, pickup: 0, delivery: 0 }]));
   const pricingDaily = new Map(dates.map((date) => [date, { date, ...noPricing() }]));
   const pricing = noPricing();
   const hourly = Array.from({ length: 24 }, (_, hour) => ({ hour, orders: 0, salesPaise: 0 }));
@@ -304,7 +334,7 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
     const charge = pricingOf(o);
     totals.boxes += o.boxes;
     totals.valuePaise += o.totalPaise;
-    totals.collectedPaise += o.paidPaise;
+    totals.collectedPaise += collected(o);
     totals.outstandingPaise += outstanding;
     if (o.isLate) totals.lateOrders++;
     if (o.revision > 1) totals.amendedOrders++;
@@ -345,7 +375,7 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
     customer.orders++;
     customer.boxes += o.boxes;
     customer.valuePaise += o.totalPaise;
-    customer.collectedPaise += o.paidPaise;
+    customer.collectedPaise += collected(o);
     customer.outstandingPaise += outstanding;
     customer.discountPaise += charge.offerDiscountPaise + charge.manualDiscountPaise;
     customers.set(o.customerId, customer);
@@ -398,6 +428,7 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
     to: range.to,
     totals: {
       ...totals,
+      returnedPaise: added(returned),
       averageOrderPaise: totals.orders ? Math.round(totals.valuePaise / totals.orders) : 0,
       cancelledOrders: statusCount.get("cancelled") ?? 0,
       // Event texts are encrypted, so the database cannot filter them. The wording is written by the "check" action.
@@ -407,7 +438,8 @@ export async function analyse(range: ReportQuery): Promise<Analysis> {
       orders: earlier.length,
       boxes: sumOf(earlier, (o) => o.boxes),
       valuePaise: sumOf(earlier, (o) => o.totalPaise),
-      collectedPaise: sumOf(earlier, (o) => o.paidPaise),
+      returnedPaise: added(returnedEarlier),
+      collectedPaise: sumOf(earlier, collected),
     },
     daily: [...daily.values()],
     bySource: [...bySource.values()],
@@ -444,7 +476,7 @@ export async function salesReport(range: ReportQuery): Promise<ReportSummary> {
 
 /** Money received in a period, by the day it was taken. */
 export function incomeOf(rows: readonly CollectionRow[], range: ReportQuery): MoneyReport["income"] {
-  const daily = new Map(eachDate(range).map((date) => [date, { date, cashPaise: 0, cardPaise: 0, paytmPaise: 0, upiPaise: 0, totalPaise: 0 }]));
+  const daily = new Map(eachDate(range).map((date) => [date, { date, ...emptyMethodTotals(), totalPaise: 0 }]));
   const byMethod = new Map(PAYMENT_METHODS.map((key) => [key, { key, amountPaise: 0, count: 0 }]));
   const byChannel = new Map(PAYMENT_CHANNELS.map((key) => [key, { key, amountPaise: 0, count: 0 }]));
   const totals = { receivedPaise: 0, count: 0 };
@@ -470,6 +502,11 @@ async function gstOf(range: ReportQuery): Promise<MoneyReport["gst"]> {
     .select({ at: invoices.createdAt, totalPaise: invoices.totalPaise, taxPaise: invoices.taxPaise })
     .from(invoices)
     .where(and(gte(invoices.createdAt, startOfDay(range.from)), lt(invoices.createdAt, endOfDay(range.to)), isNull(invoices.voidedAt)));
+  // Credit notes dated in the period come off its taxable value and tax.
+  const notes = await db()
+    .select({ date: salesReturns.date, totalPaise: salesReturns.totalPaise, taxPaise: salesReturns.taxPaise })
+    .from(salesReturns)
+    .where(between(salesReturns.date, range.from, range.to));
   const daily = new Map(eachDate(range).map((date) => [date, { date, invoices: 0, taxablePaise: 0, taxPaise: 0, totalPaise: 0 }]));
   const totals = { invoices: 0, taxablePaise: 0, taxPaise: 0, totalPaise: 0 };
   for (const bill of rows) {
@@ -478,6 +515,13 @@ async function gstOf(range: ReportQuery): Promise<MoneyReport["gst"]> {
       into.taxablePaise += bill.totalPaise - bill.taxPaise;
       into.taxPaise += bill.taxPaise;
       into.totalPaise += bill.totalPaise;
+    }
+  }
+  for (const note of notes) {
+    for (const into of [totals, daily.get(note.date)!]) {
+      into.taxablePaise -= note.totalPaise - note.taxPaise;
+      into.taxPaise -= note.taxPaise;
+      into.totalPaise -= note.totalPaise;
     }
   }
   return { ...totals, daily: [...daily.values()] };
@@ -513,7 +557,9 @@ export async function moneyReport(range: ReportQuery): Promise<MoneyReport> {
     sales: {
       orders: analysis.summary.totals.orders,
       ...analysis.pricing,
-      daily: analysis.pricingDaily.map((d) => ({ date: d.date, grossPaise: d.grossPaise, discountPaise: d.offerDiscountPaise + d.manualDiscountPaise, netPaise: d.netPaise })),
+      returnedPaise: analysis.summary.totals.returnedPaise,
+      // Both lists hold every date of the period, in order.
+      daily: analysis.pricingDaily.map((d, i) => ({ date: d.date, grossPaise: d.grossPaise, discountPaise: d.offerDiscountPaise + d.manualDiscountPaise, netPaise: d.netPaise, returnedPaise: analysis.summary.daily[i]!.returnedPaise })),
     },
     gst,
     dues: { totalPaise: sumOf(unpaid, (d) => d.duePaise), buckets: ageing(unpaid), rows: unpaid },

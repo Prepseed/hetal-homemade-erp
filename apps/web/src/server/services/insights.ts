@@ -149,6 +149,8 @@ export async function itemDetail(kind: Kind, id: string): Promise<ItemDetail> {
     // A one-off discount on the order comes off its lines, as in the reports.
     const cuts = discountShares(o.lines, o.discountPaise);
     const mine = o.lines.flatMap((line, i) => {
+      // Given free: not a sale of it.
+      if (line.complimentary) return [];
       const share = shareOf(kind, id, line, line.unitPricePaise * line.boxes - cuts[i]!);
       return share ? [{ line, share }] : [];
     });

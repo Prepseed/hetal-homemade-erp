@@ -5,15 +5,17 @@ import { db, type Executor, type Tx } from "../db/client";
 import { boms, boxTypes, offers, productionRuns, products, purchases, stockLots } from "../db/schema";
 import { conflict, notFound } from "../http/errors";
 import { changed } from "../realtime";
-import { audit, diff, showMoney, showYesNo, type By, type FieldSpec } from "./audit";
+import { audit, diff, showMoney, showYesNo, type AuditInput, type By, type FieldSpec } from "./audit";
 import { BOX_PRICE_LABELS, PRODUCT_PRICE_LABELS } from "./priceHistory";
+import { assertCodeFree, codeTaken, isCodeViolation, storedCode } from "./itemCodes";
+import { getSettings } from "./settings";
 import { lockItem } from "./stock";
 import { isUniqueViolation } from "./util";
 
 type ProductRow = typeof products.$inferSelect;
 type BoxRow = typeof boxTypes.$inferSelect;
 
-export const toProduct = (r: ProductRow): Product => ({ ...r, ref: encryptId(r.id), category: r.category as Category });
+export const toProduct = (r: ProductRow): Product => ({ ...r, code: r.code ?? "", ref: encryptId(r.id), category: r.category as Category });
 export const toBox = (r: BoxRow): BoxType => ({ ...r, ref: encryptId(r.id), allowedCategory: r.allowedCategory as Category | null });
 export const toOffer = (r: typeof offers.$inferSelect): Offer => ({
   id: r.id,
@@ -26,6 +28,7 @@ export const toOffer = (r: typeof offers.$inferSelect): Offer => ({
   startsOn: r.startsOn,
   endsOn: r.endsOn,
   isActive: r.isActive,
+  ...(r.code ? { code: r.code.toUpperCase() } : {}),
   createdBy: r.createdBy,
   createdAt: r.createdAt.toISOString(),
 });
@@ -47,17 +50,19 @@ export async function getCatalogue(executor: Executor = db()): Promise<Catalogue
     products: p.sort((a, z) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(z.category) || byName(a, z)),
     boxTypes: b.sort(byName),
     offers: running.map(toOffer),
+    packSizes: (await getSettings(executor)).packSizes,
   };
 }
 
 /** What a new order may use. */
 export function activeOnly(c: Catalogue): Catalogue {
   return {
-    // The public order form is answered from this too: how low the shop lets its stock run, and who set an offer up,
-    // are not the customer's business.
-    products: c.products.filter((p) => p.isActive).map(({ minStockQty: _level, ...p }) => p),
+    // The public order form is answered from this too: how low the shop lets its stock run, its own item codes, and who
+    // set an offer up, are not the customer's business.
+    products: c.products.filter((p) => p.isActive).map(({ minStockQty: _level, code: _code, ...p }) => p),
     boxTypes: c.boxTypes.filter((b) => b.isActive),
     offers: c.offers?.map((o) => ({ ...o, createdBy: "" })),
+    packSizes: c.packSizes,
   };
 }
 
@@ -69,6 +74,7 @@ const orAny = (value: unknown) => (value === null || value === undefined ? "Any"
 // Price fields must carry the labels price history reads back.
 const PRODUCT_FIELDS: Record<string, FieldSpec> = {
   name: { label: "Name" },
+  code: { label: "Code" },
   category: { label: "Category", show: categoryName },
   price250Paise: { label: PRODUCT_PRICE_LABELS.price250Paise, show: showMoney },
   price300Paise: { label: PRODUCT_PRICE_LABELS.price300Paise, show: showMoney },
@@ -106,14 +112,23 @@ const PRICE_LABELS = new Set<string>([...Object.values(PRODUCT_PRICE_LABELS), ..
 
 type Saved = { id: string; name: string; isActive: boolean };
 
-async function record(executor: Executor, by: By, module: "product" | "box", spec: Record<string, FieldSpec>, before: Saved | null, after: Saved): Promise<void> {
+/** What the history says about one save, or null when nothing changed. */
+function entryFor(module: "product" | "box", spec: Record<string, FieldSpec>, before: Saved | null, after: Saved): AuditInput | null {
   const changes = diff(before, after, spec);
-  if (before && !changes.length) return;
+  if (before && !changes.length) return null;
   let action = "Created";
   if (before && before.isActive !== after.isActive) action = after.isActive ? "Switched on" : "Switched off";
   else if (before) action = changes.some((c) => PRICE_LABELS.has(c.field)) ? "Price changed" : "Details changed";
-  await audit(executor, by, { module, recordId: after.id, label: after.name, action, changes });
+  return { module, recordId: after.id, label: after.name, action, changes };
 }
+
+async function record(executor: Executor, by: By, module: "product" | "box", spec: Record<string, FieldSpec>, before: Saved | null, after: Saved): Promise<void> {
+  const entry = entryFor(module, spec, before, after);
+  if (entry) await audit(executor, by, entry);
+}
+
+/** The entry `recordProduct` would write, for saving many at once. */
+export const productHistory = (before: ProductRow | null, after: ProductRow) => entryFor("product", PRODUCT_FIELDS, before, after);
 
 /** The history entry for one save, `before` being null for a new record. Also used by the catalogue refresh script. */
 export const recordProduct = (executor: Executor, by: By, before: ProductRow | null, after: ProductRow) => record(executor, by, "product", PRODUCT_FIELDS, before, after);
@@ -128,7 +143,7 @@ async function save<T>(what: "sweet" | "box type", run: (tx: Tx) => Promise<T>):
     changed("catalogue");
     return saved;
   } catch (err) {
-    if (isUniqueViolation(err)) throw conflict(`A ${what} with this name already exists`);
+    if (isUniqueViolation(err)) throw isCodeViolation(err) ? codeTaken() : conflict(`A ${what} with this name already exists`);
     throw err;
   }
 }
@@ -171,7 +186,9 @@ export async function saveProduct(input: Omit<Product, "id">, by: By, id?: strin
     const [before] = id ? await tx.select().from(products).where(eq(products.id, id)).for("update") : [];
     if (id && !before) throw notFound("That sweet");
     if (before) await checkMeasure(tx, before, input);
-    const [after] = id ? await tx.update(products).set(input).where(eq(products.id, id)).returning() : await tx.insert(products).values(input).returning();
+    const values = { ...input, code: storedCode(input.code) };
+    await assertCodeFree(tx, values.code, id);
+    const [after] = id ? await tx.update(products).set(values).where(eq(products.id, id)).returning() : await tx.insert(products).values(values).returning();
     await recordProduct(tx, by, before ?? null, after!);
     return toProduct(after!);
   });

@@ -1,5 +1,5 @@
 /** Issuing an invoice, and reading one back for printing. Booked orders and counter bills both come through here. */
-import { bookedListPrice, computeBill, formatMoney, gstinState, lineTax, todayIso, type Catalogue, type Compliance, type InvoiceBuyer, type InvoiceDoc, type InvoiceSnapshot, type InvoiceType, type PricedLine, type Settings } from "@hetal/core";
+import { bookedListPrice, computeBill, formatMoney, gstinState, hasOwnPrice, lineTax, todayIso, type Catalogue, type Compliance, type InvoiceBuyer, type InvoiceDoc, type InvoiceSnapshot, type InvoiceType, type PricedLine, type Settings } from "@hetal/core";
 import { asc, desc, eq } from "drizzle-orm";
 import QRCode from "qrcode";
 import { db, type Tx } from "../db/client";
@@ -27,24 +27,36 @@ function buyerOf(order: OrderRow, asked: InvoiceBuyer | undefined, settings: Set
 
 /** What is printed under a line's name. The rate shown is after the offer, so the offer is named beside it. */
 function billDetail(line: PricedLine): string {
+  if (line.complimentary) return [line.detail, "Complimentary"].filter(Boolean).join(" · ");
   const off = bookedListPrice(line) - line.unitPricePaise;
   const offer = line.offerName && off > 0 ? `${line.offerName}: ${formatMoney(off)} off each` : "";
   return [line.detail, offer].filter(Boolean).join(" · ");
 }
 
-export async function issueInvoice(tx: Tx, order: OrderRow, byName: string, asked?: InvoiceBuyer): Promise<{ invoiceNo: string; totalPaise: number; taxPaise: number; type: InvoiceType }> {
-  if (order.invoiceNo) throw conflict(`Invoice ${order.invoiceNo} already exists`);
-  const settings = await getSettings(tx);
-  const catalogue = await getCatalogue(tx);
+/** The bill an order comes to as it stands: what an invoice keeps, and what a quotation or proforma shows before there is one. */
+function billFor(order: OrderRow, settings: Settings, catalogue: Catalogue, asked?: InvoiceBuyer): InvoiceSnapshot {
   const buyer = buyerOf(order, asked, settings);
+  const platform = order.extras?.platform;
   const bill = computeBill({
-    lines: order.lines.map((l: PricedLine) => ({ title: l.title, detail: billDetail(l), boxes: l.boxes, unitPricePaise: l.unitPricePaise, ...lineTax(l, catalogue, settings) })),
+    lines: order.lines.map((l: PricedLine) => ({
+      title: l.title,
+      detail: billDetail(l),
+      boxes: l.boxes,
+      unitPricePaise: l.unitPricePaise,
+      ...lineTax(l, catalogue, settings),
+      ...(l.complimentary ? { complimentary: true } : {}),
+      // Printed struck through beside what is charged.
+      ...(l.complimentary || hasOwnPrice(l) ? { listPaise: bookedListPrice(l) } : {}),
+    })),
     discountPaise: order.discountPaise ?? 0,
     deliveryFeePaise: order.deliveryFeePaise,
+    waivedDeliveryPaise: order.extras?.complimentaryDeliveryPaise ?? 0,
+    // A platform order is carried by the platform: what the shop charges on top is for the parcel.
+    ...(platform ? { deliveryTitle: "Parcel charge" } : {}),
     interState: buyer.stateCode !== settings.stateCode,
   });
-  const invoiceNo = `${settings.invoicePrefix}/${todayIso().slice(0, 4)}/${String(await nextNumber(tx, "invoice", 1)).padStart(5, "0")}`;
-  const snapshot: InvoiceSnapshot = {
+  return {
+    ...(platform ? { platform } : {}),
     buyer,
     seller: { name: settings.businessName, address: settings.address, phone: settings.phone, gstin: settings.gstin, stateCode: settings.stateCode },
     bill,
@@ -53,6 +65,15 @@ export async function issueInvoice(tx: Tx, order: OrderRow, byName: string, aske
     phone: order.phone,
     terms: settings.invoiceTerms,
   };
+}
+
+export async function issueInvoice(tx: Tx, order: OrderRow, byName: string, asked?: InvoiceBuyer): Promise<{ invoiceNo: string; totalPaise: number; taxPaise: number; type: InvoiceType }> {
+  if (order.invoiceNo) throw conflict(`Invoice ${order.invoiceNo} already exists`);
+  const settings = await getSettings(tx);
+  const catalogue = await getCatalogue(tx);
+  const snapshot = billFor(order, settings, catalogue, asked);
+  const { buyer, bill } = snapshot;
+  const invoiceNo = `${settings.invoicePrefix}/${todayIso().slice(0, 4)}/${String(await nextNumber(tx, "invoice", 1)).padStart(5, "0")}`;
   await tx.insert(invoices).values({ invoiceNo, orderId: order.id, revision: order.revision, type: buyer.type, totalPaise: bill.totalPaise, taxPaise: bill.taxPaise, snapshot, createdBy: byName });
   await tx.update(orders).set({ invoiceNo, billing: buyer, updatedAt: new Date() }).where(eq(orders.id, order.id));
   return { invoiceNo, totalPaise: bill.totalPaise, taxPaise: bill.taxPaise, type: buyer.type };
@@ -90,6 +111,29 @@ export async function snapshotOf(stored: unknown, orderNo: string, loaded?: { se
   };
 }
 
+/**
+ * The figures for a quotation, proforma invoice or delivery challan: worked out as the invoice would be, dated now,
+ * with no invoice number unless the order has been billed. Nothing is stored and no number is used up.
+ */
+export async function getOrderPaper(orderId: string): Promise<InvoiceDoc> {
+  const [order] = await db().select().from(orders).where(eq(orders.id, orderId));
+  if (!order) throw notFound("That order");
+  const [settings, catalogue, paid] = await Promise.all([
+    getSettings(),
+    getCatalogue(),
+    db().select({ method: payments.method, amountPaise: payments.amountPaise }).from(payments).where(eq(payments.orderId, orderId)).orderBy(asc(payments.createdAt)),
+  ]);
+  return {
+    ...billFor(order, settings, catalogue),
+    invoiceNo: order.invoiceNo ?? "",
+    at: new Date().toISOString(),
+    paidPaise: order.paidPaise,
+    payments: paid,
+    voidedAt: null,
+    ...(order.extras ? { extras: order.extras } : {}),
+  };
+}
+
 /** The order's latest invoice, cancelled or not. */
 export async function getInvoice(orderId: string): Promise<InvoiceDoc> {
   const [order] = await db().select().from(orders).where(eq(orders.id, orderId));
@@ -104,12 +148,13 @@ export async function getInvoice(orderId: string): Promise<InvoiceDoc> {
     paidPaise: order.paidPaise,
     payments: paid,
     voidedAt: invoice.voidedAt?.toISOString() ?? null,
+    ...(order.extras ? { extras: order.extras } : {}),
     ...(await portalPrint(invoice.compliance)),
   };
 }
 
 /** What is printed once a portal has answered. A record cancelled there is not printed. */
-async function portalPrint(c: Compliance | null): Promise<Pick<InvoiceDoc, "einvoice" | "ewayBill">> {
+export async function portalPrint(c: Compliance | null): Promise<Pick<InvoiceDoc, "einvoice" | "ewayBill">> {
   const irn = c?.einvoice && !c.einvoice.cancelled ? c.einvoice : null;
   const eway = c?.eway && !c.eway.cancelled ? c.eway : null;
   return {
