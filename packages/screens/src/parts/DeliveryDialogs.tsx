@@ -1,6 +1,6 @@
 /** Who delivers, and what happened at the door. Each posts one order action and hands back the updated order. */
 import { useState } from "react";
-import { PAYMENT_METHODS, PAYMENT_METHOD_LABELS, ROLE_LABELS, formatMoney, type DeliveryInfo, type OrderAction, type OrderDetail, type PaymentMethod, type Person } from "@hetal/core";
+import { DOOR_PAYMENT_METHODS, PAYMENT_METHOD_LABELS, ROLE_LABELS, formatMoney, type DeliveryInfo, type OrderAction, type OrderDetail, type Person, type ShopPaymentMethod } from "@hetal/core";
 import { Button, Checkbox, Combobox, Field, Input, Notice, PhoneInput, SegmentedControl, Textarea } from "@hetal/ui";
 import { useApp, useQuery } from "../context";
 import { FormDialog, hasMouse, moneyText, toPaise, useSave } from "./FormDialog";
@@ -112,7 +112,7 @@ export function DeliveredDialog({ order, onClose, onDone }: Props<Order & { tota
   const { act, busy, error, fields } = useAct({ order, onClose, onDone });
   const due = Math.max(0, order.totalPaise - order.paidPaise);
   const [taken, setTaken] = useState<"yes" | "no">("yes");
-  const [method, setMethod] = useState<PaymentMethod>("cash");
+  const [method, setMethod] = useState<ShopPaymentMethod>("cash");
   const [amount, setAmount] = useState(String(due / 100));
   const [reference, setReference] = useState("");
   const [note, setNote] = useState("");
@@ -157,7 +157,7 @@ export function DeliveredDialog({ order, onClose, onDone }: Props<Order & { tota
       ) : null}
       {collecting ? (
         <>
-          <SegmentedControl label="How it was paid" fullWidth value={method} onChange={setMethod} options={PAYMENT_METHODS.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))} />
+          <SegmentedControl label="How it was paid" fullWidth wrap value={method} onChange={setMethod} options={DOOR_PAYMENT_METHODS.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Amount (₹)" htmlFor="delivered-amount" error={tooMuch ? `Only ${formatMoney(due)} is due` : fields["collected.amountPaise"]}>
               <Input id="delivered-amount" autoFocus={hasMouse()} inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(moneyText(e.target.value))} />

@@ -98,6 +98,9 @@ export function OrderTable({ orders, showDate }: { orders: OrderSummary[]; showD
                     </span>
                   ) : null}
                 </span>
+                {o.extras?.contactName || o.extras?.contactPhone ? (
+                  <span className="block text-xs text-slate-600">Contact: {[o.extras.contactName, o.extras.contactPhone].filter(Boolean).join(" · ")}</span>
+                ) : null}
               </td>
               <td className="max-w-48 text-slate-600 max-lg:hidden 2xl:max-w-64">
                 <span className="line-clamp-2" title={o.summary}>
@@ -112,6 +115,9 @@ export function OrderTable({ orders, showDate }: { orders: OrderSummary[]; showD
                   <span className={cn("block text-xs", o.paidPaise >= o.totalPaise ? "text-status-success-fg" : "text-slate-500")}>
                     {o.paidPaise >= o.totalPaise ? "Paid" : o.paidPaise ? `${formatMoney(o.totalPaise - o.paidPaise)} due` : "Not paid"}
                   </span>
+                ) : null}
+                {o.extras?.paymentDueDate && o.status !== "cancelled" && o.paidPaise < o.totalPaise ? (
+                  <span className={cn("block text-xs", o.extras.paymentDueDate < todayIso() ? "font-semibold text-status-error-fg" : "text-slate-500")}>pay by {shortDate(o.extras.paymentDueDate)}</span>
                 ) : null}
               </td>
               <td>

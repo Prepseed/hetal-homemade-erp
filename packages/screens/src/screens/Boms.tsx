@@ -10,6 +10,7 @@ import { useApp, useQuery, useRemembered } from "../context";
 import { BomDetailModal, marginOf, planPath } from "../parts/BomDetail";
 import { perUnit } from "../parts/BomFields";
 import { BomForm, type BomStart } from "../parts/BomForm";
+import { codeFirst } from "../parts/itemCode";
 import { LoadError, Loading, Page } from "../parts/shared";
 
 type Kind = "recipe" | "packing";
@@ -17,6 +18,7 @@ type Kind = "recipe" | "packing";
 /** A line of the list: a BOM, or an item or box still waiting for one. */
 interface Entry {
   key: string;
+  code?: string;
   name: string;
   group: string;
   bom?: BomRow;
@@ -68,14 +70,14 @@ export function BomsScreen() {
   const entries: Entry[] =
     tab === "recipe"
       ? [
-          ...recipes.map((b) => ({ key: b.id, name: b.name, group: b.group, bom: b, productId: b.productId! })),
-          ...(without === "show" ? lacking.map((p) => ({ key: p.id, name: p.name, group: CATEGORY_LABELS[p.category], productId: p.id })) : []),
+          ...recipes.map((b) => ({ key: b.id, code: b.code, name: b.name, group: b.group, bom: b, productId: b.productId! })),
+          ...(without === "show" ? lacking.map((p) => ({ key: p.id, code: p.code, name: p.name, group: CATEGORY_LABELS[p.category], productId: p.id })) : []),
         ]
       : items
         ? packKeys.map((k) => ({ key: k, name: packKeyLabel(k, items), group: "Packing", bom: packing.find((b) => b.packKey === k), packKey: k }))
         : [];
   const words = search.trim().toLowerCase();
-  const shown = words ? entries.filter((e) => `${e.name} ${e.group} ${e.bom ? usesText(e.bom) : ""}`.toLowerCase().includes(words)) : entries;
+  const shown = codeFirst(words ? entries.filter((e) => `${e.code ?? ""} ${e.name} ${e.group} ${e.bom ? usesText(e.bom) : ""}`.toLowerCase().includes(words)) : entries, words, (e) => e.code);
   const at = Math.min(selected, Math.max(0, shown.length - 1));
   const current = shown[at];
 
@@ -140,7 +142,7 @@ export function BomsScreen() {
         ) : null}
         <div className="flex flex-wrap items-center gap-3">
           <div ref={searchBox} className="w-full sm:w-72">
-            <SearchInput delay={100} label="Search BOMs" placeholder={`Item or material (press /)`} value={search} onChange={setSearch} />
+            <SearchInput delay={100} label="Search BOMs" placeholder={`Code, item or material (press /)`} value={search} onChange={setSearch} />
           </div>
           {tab === "recipe" ? (
             <Switch size="sm" label={`Show items without a recipe (${lacking.length})`} checked={without === "show"} onChange={(on) => setWithout(on ? "show" : "hide")} />
@@ -204,7 +206,10 @@ export function BomsScreen() {
                       onClick={(event) => !(event.target as HTMLElement).closest("button") && open(e)}
                     >
                       <td className="min-w-36">
-                        <span className="block font-semibold">{e.name}</span>
+                        <span className="block font-semibold">
+                          {e.code ? <span className="mr-1.5 rounded bg-slate-100 px-1 text-[11px] font-medium text-slate-600 tabular-nums">{e.code}</span> : null}
+                          {e.name}
+                        </span>
                         <span className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
                           {tab === "recipe" ? e.group : null}
                           {bom && !bom.isActive ? <StatusBadge>Off</StatusBadge> : null}

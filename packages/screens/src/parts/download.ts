@@ -51,6 +51,18 @@ const EXPORT_PERMISSIONS: Record<ExportKind, Permission> = {
   stock: "reports",
   batches: "reports",
   gst: "reports",
+  advance: "reports",
+  packs: "reports",
+  monthly: "reports",
+  platforms: "reports",
+  creditnotes: "billing",
+  debitnotes: "purchase",
+  daybook: "accounts",
+  statement: "accounts",
+  trialbalance: "accounts",
+  profitloss: "accounts",
+  balancesheet: "accounts",
+  partydues: "accounts",
 };
 
 export const exportPermission = (kind: ExportKind): Permission => EXPORT_PERMISSIONS[kind];

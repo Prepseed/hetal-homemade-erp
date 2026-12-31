@@ -203,7 +203,7 @@ export function ItemLines({
             const unit = item?.unit ?? "weight";
             const options = ordered
               .filter((o) => itemId(o) === line.item || (o.isActive && !chosen.has(itemId(o)) && itemId(o) !== exclude))
-              .map((o) => ({ value: itemId(o), label: o.name, hint: o.group }));
+              .map((o) => ({ value: itemId(o), label: o.name, code: o.code, hint: o.group }));
             return (
               <tr key={line.key}>
                 <td className="min-w-44" onKeyDownCapture={line.item || i === 0 ? undefined : pass}>

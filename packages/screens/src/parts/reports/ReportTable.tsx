@@ -12,13 +12,13 @@ export interface Column<R> {
   /** Makes the column sortable. */
   sort?: (row: R) => number | string;
   /** Left out below this width. */
-  from?: "sm" | "md" | "lg" | "xl";
+  from?: "sm" | "md" | "lg" | "xl" | "2xl";
   /** Its figure in the totals row. */
   total?: ReactNode;
   className?: string;
 }
 
-const FROM = { sm: "max-sm:hidden", md: "max-md:hidden", lg: "max-lg:hidden", xl: "max-xl:hidden" } as const;
+const FROM = { sm: "max-sm:hidden", md: "max-md:hidden", lg: "max-lg:hidden", xl: "max-xl:hidden", "2xl": "max-2xl:hidden" } as const;
 const PAGE = 100;
 
 export function ReportTable<R>({

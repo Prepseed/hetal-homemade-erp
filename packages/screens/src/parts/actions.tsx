@@ -10,8 +10,8 @@ import {
   GST_STATES,
   PAYMENT_CHANNEL_LABELS,
   PAYMENT_CHANNELS,
-  PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
+  SHOP_PAYMENT_METHODS,
   WALK_IN_PHONE,
   formatMoney,
   gstinState,
@@ -24,15 +24,18 @@ import {
   type OrderAction,
   type OrderDetail,
   type PaymentChannel,
-  type PaymentMethod,
+  type ShopPaymentMethod,
   type Person,
   type Settings,
+  NO_ORDER_EXTRAS,
+  orderExtrasSchema,
+  type OrderExtras,
 } from "@hetal/core";
-import { Button, Checkbox, Combobox, Field, Input, Modal, Notice, SegmentedControl, Textarea, useToast } from "@hetal/ui";
+import { Button, Checkbox, Combobox, Field, Input, Modal, Notice, SegmentedControl, Textarea, useToast, DateInput, PhoneInput } from "@hetal/ui";
 import { SaveKey, dialogKeys } from "./FormDialog";
 import { useApp, useCan, useQuery } from "../context";
 
-export type ActionKind = "confirm" | "hold" | "release" | "cancel" | "check" | "payment" | "handover" | "substitute" | "invoice" | "reinvoice";
+export type ActionKind = "confirm" | "hold" | "release" | "cancel" | "refund" | "check" | "payment" | "handover" | "substitute" | "invoice" | "reinvoice" | "details";
 
 interface Props {
   order: OrderDetail;
@@ -139,6 +142,8 @@ function ConfirmOrder({ order, onClose, onDone }: Props) {
 function Reason({ order, onClose, onDone, kind }: Props & { kind: "hold" | "release" | "cancel" }) {
   const { act, busy, error } = useAct(order, onDone, onClose);
   const [text, setText] = useState("");
+  const biller = useCan()("billing");
+  const [back, setBack] = useState<ShopPaymentMethod | "later">("later");
   const copy = {
     hold: { title: "Hold the order", label: "What is unclear?", submit: "Hold", done: "Order held" },
     release: { title: "Release the hold", label: "How was it resolved?", submit: "Release", done: "Released: confirm it again" },
@@ -153,13 +158,52 @@ function Reason({ order, onClose, onDone, kind }: Props & { kind: "hold" | "rele
       error={error}
       disabled={text.trim().length < 3}
       onClose={onClose}
-      onSubmit={() => void act(kind === "release" ? { action: "release", resolution: text } : { action: kind, reason: text }, copy.done)}
+      onSubmit={() =>
+        void act(kind === "release" ? { action: "release", resolution: text } : kind === "cancel" ? { action: kind, reason: text, ...(back === "later" ? {} : { refundMethod: back }) } : { action: kind, reason: text }, copy.done)
+      }
     >
       <Field label={copy.label} htmlFor="reason">
         <Textarea id="reason" autoFocus rows={3} value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
-      {kind === "cancel" && order.paidPaise > 0 ? <Notice tone="warning">{formatMoney(order.paidPaise)} was received: refund it by hand.</Notice> : null}
+      {kind === "cancel" && order.paidPaise > 0 ? (
+        biller ? (
+          <Field label={`Give back the ${formatMoney(order.paidPaise)} received`}>
+            <SegmentedControl label="Give the money back by" fullWidth wrap value={back} onChange={setBack} options={[{ value: "later" as const, label: "Not yet" }, ...SHOP_PAYMENT_METHODS.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))]} />
+          </Field>
+        ) : (
+          <Notice tone="warning">{formatMoney(order.paidPaise)} was received. Billing gives it back from this order.</Notice>
+        )
+      ) : null}
       {kind === "cancel" ? <PortalNotice order={order} /> : null}
+    </Dialog>
+  );
+}
+
+/** Money still held on a cancelled order, given back. */
+function Refund({ order, onClose, onDone }: Props) {
+  const { act, busy, error } = useAct(order, onDone, onClose);
+  const [method, setMethod] = useState<ShopPaymentMethod>("cash");
+  const [amount, setAmount] = useState((order.paidPaise / 100).toFixed(2));
+  const [reference, setReference] = useState("");
+  const paise = Math.round(Number(amount) * 100);
+  return (
+    <Dialog
+      title={`Give money back: ${order.orderNo}`}
+      submit="Given back"
+      busy={busy}
+      error={error}
+      disabled={!(paise > 0 && paise <= order.paidPaise)}
+      onClose={onClose}
+      onSubmit={() => void act({ action: "refund", method, amountPaise: paise, reference }, "Money given back")}
+    >
+      <p className="text-sm text-slate-600">{formatMoney(order.paidPaise)} is held on this cancelled order.</p>
+      <Field label="Amount" htmlFor="refund-amount">
+        <Input id="refund-amount" autoFocus inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))} />
+      </Field>
+      <SegmentedControl label="Method" fullWidth wrap value={method} onChange={setMethod} options={SHOP_PAYMENT_METHODS.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))} />
+      <Field label="Reference" htmlFor="refund-reference">
+        <Input id="refund-reference" value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
+      </Field>
     </Dialog>
   );
 }
@@ -220,8 +264,8 @@ function Payment({ order, onClose, onDone }: Props) {
   const atDoor = collects && (gone || order.deliveryStatus === "failed");
   const [channel, setChannel] = useState<PaymentChannel>(collects && gone ? "delivery" : "store");
   // Cash is taken for a delivery only when it is collected on delivery.
-  const methods = delivery && !collects ? DELIVERY_PAYMENT_METHODS : PAYMENT_METHODS;
-  const [method, setMethod] = useState<PaymentMethod>(delivery ? (channel === "delivery" ? "cash" : "paytm") : "cash");
+  const methods = delivery && !collects ? DELIVERY_PAYMENT_METHODS : SHOP_PAYMENT_METHODS;
+  const [method, setMethod] = useState<ShopPaymentMethod>(delivery ? (channel === "delivery" ? "cash" : "paytm") : "cash");
   const [amount, setAmount] = useState(String(balance / 100));
   const [reference, setReference] = useState("");
   const [collectedBy, setCollectedBy] = useState(channel === "delivery" ? order.deliveryPerson : "");
@@ -251,7 +295,7 @@ function Payment({ order, onClose, onDone }: Props) {
           options={PAYMENT_CHANNELS.map((c) => ({ value: c, label: PAYMENT_CHANNEL_LABELS[c] }))}
         />
       ) : null}
-      <SegmentedControl label="Method" fullWidth value={method} onChange={setMethod} options={methods.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))} />
+      <SegmentedControl label="Method" fullWidth wrap value={method} onChange={setMethod} options={methods.map((m) => ({ value: m, label: PAYMENT_METHOD_LABELS[m] }))} />
       {delivery && !collects ? <p className="text-xs text-slate-500">No cash: a delivery is paid in cash only when it is marked “collect on delivery”.</p> : null}
       <Field label="Amount (₹)" htmlFor="amount">
         <Input id="amount" autoFocus inputMode="decimal" value={amount} onFocus={(e) => e.target.select()} onChange={(e) => setAmount(e.target.value.replace(/[^\d.]/g, ""))} />
@@ -434,7 +478,7 @@ function Substitute({ order, onClose, onDone }: Props) {
   const [approvedBy, setApprovedBy] = useState("");
   const products = catalogue.data?.products ?? [];
   const swappable = order.lines.flatMap((l) =>
-    (l.productId ? [l.productId] : l.varieties.map((v) => v.productId)).map((id) => ({ value: `${l.id}|${id}`, label: `${products.find((p) => p.id === id)?.name ?? "…"} (in ${l.title})` })),
+    (l.productId ? [l.productId] : l.varieties.map((v) => v.productId)).map((id) => ({ value: `${l.id}|${id}`, label: `${products.find((p) => p.id === id)?.name ?? "…"} (in ${l.title})`, code: products.find((p) => p.id === id)?.code })),
   );
   const [lineId, fromProductId] = choice.split("|");
   return (
@@ -451,12 +495,46 @@ function Substitute({ order, onClose, onDone }: Props) {
         <Combobox mode="type" id="from" aria-label="Sweet to replace" autoFocus placeholder="Type to choose" value={choice || null} options={swappable} onChange={setChoice} />
       </Field>
       <Field label="With" htmlFor="to">
-        <Combobox mode="type" id="to" aria-label="Replacement sweet" placeholder="Type to choose" value={to || null} options={products.filter((p) => p.isActive && isSweet(p)).map((p) => ({ value: p.id, label: p.name, hint: CATEGORY_LABELS[p.category] }))} onChange={setTo} />
+        <Combobox mode="type" id="to" aria-label="Replacement sweet" placeholder="Type to choose" value={to || null} options={products.filter((p) => p.isActive && isSweet(p)).map((p) => ({ value: p.id, label: p.name, code: p.code, hint: CATEGORY_LABELS[p.category] }))} onChange={setTo} />
       </Field>
       <Field label="Approved by (customer or staff, and how)" htmlFor="approved">
         <Input id="approved" value={approvedBy} placeholder="Customer, on the phone" onChange={(e) => setApprovedBy(e.target.value)} />
       </Field>
       <PortalNotice order={order} />
+    </Dialog>
+  );
+}
+
+/** The delivery contact, purchase order and payment date. Changing them re-packs and re-bills nothing. */
+function Extras({ order, onClose, onDone }: Props) {
+  const { act, busy, error } = useAct(order, onDone, onClose);
+  const [v, setV] = useState<OrderExtras>({ ...NO_ORDER_EXTRAS, ...order.extras });
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const set = (patch: Partial<OrderExtras>) => setV((was) => ({ ...was, ...patch }));
+  const save = () => {
+    const checked = orderExtrasSchema.safeParse(v);
+    setFields(checked.success ? {} : Object.fromEntries(checked.error.issues.map((i) => [String(i.path[0]), i.message])));
+    if (checked.success) void act({ action: "details", extras: checked.data }, "Saved");
+  };
+  return (
+    <Dialog title={`Contact and PO: ${order.orderNo}`} submit="Save" busy={busy} error={error} onClose={onClose} onSubmit={save}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Contact person" htmlFor="x-contact" optional error={fields.contactName} hint="Who receives it, if not the customer">
+          <Input id="x-contact" autoFocus maxLength={80} value={v.contactName} onChange={(e) => set({ contactName: e.target.value })} />
+        </Field>
+        <Field label="Contact number" htmlFor="x-phone" optional error={fields.contactPhone}>
+          <PhoneInput id="x-phone" value={v.contactPhone} invalid={Boolean(fields.contactPhone)} onChange={(contactPhone) => set({ contactPhone })} />
+        </Field>
+        <Field label="PO number" htmlFor="x-po" optional error={fields.poNumber}>
+          <Input id="x-po" maxLength={40} value={v.poNumber} onChange={(e) => set({ poNumber: e.target.value })} />
+        </Field>
+        <Field label="PO date" optional error={fields.poDate}>
+          <DateInput aria-label="PO date" value={v.poDate} onChange={(poDate) => set({ poDate })} />
+        </Field>
+        <Field label="Payment due" optional error={fields.paymentDueDate}>
+          <DateInput aria-label="Payment due" value={v.paymentDueDate} onChange={(paymentDueDate) => set({ paymentDueDate })} />
+        </Field>
+      </div>
     </Dialog>
   );
 }
@@ -469,5 +547,7 @@ export function OrderActionDialog({ kind, ...props }: Props & { kind: ActionKind
   if (kind === "reinvoice") return <Invoice {...props} remake />;
   if (kind === "handover") return <Handover {...props} />;
   if (kind === "substitute") return <Substitute {...props} />;
+  if (kind === "details") return <Extras {...props} />;
+  if (kind === "refund") return <Refund {...props} />;
   return <Reason {...props} kind={kind} />;
 }

@@ -90,7 +90,7 @@ export function BomForm({
                 disabled={Boolean(bom)}
                 placeholder="Type the item's name"
                 value={productId}
-                options={catalogue.products.filter((p) => p.id === productId || (p.isActive && !taken.has(p.id))).map((p) => ({ value: p.id, label: p.name }))}
+                options={catalogue.products.filter((p) => p.id === productId || (p.isActive && !taken.has(p.id))).map((p) => ({ value: p.id, label: p.name, code: p.code }))}
                 onChange={(id) => {
                   setProductId(id);
                   const next = catalogue.products.find((p) => p.id === id);

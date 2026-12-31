@@ -5,6 +5,7 @@ import { CATEGORY_LABELS, formatMoney, type Catalogue, type Category } from "@he
 import { Button, Combobox, EmptyState, SearchInput, StatusBadge, Switch, Tabs, useShortcuts, keyLabel } from "@hetal/ui";
 import { useApp, useQuery, useRemembered } from "../context";
 import { BoxModal, CATEGORY_OPTIONS, PRICES, Photo, ProductModal, newBox, newProduct, shelfLife, type BoxForm, type ProductForm } from "../parts/CatalogueForms";
+import { codeFirst } from "../parts/itemCode";
 import { LoadError, Loading, Page } from "../parts/shared";
 
 /** The first few rows arrive one after another. */
@@ -24,8 +25,10 @@ export function CatalogueScreen() {
   const data = query.data;
 
   const words = search.trim().toLowerCase();
-  const shown = (data?.products ?? []).filter(
-    (p) => (!category || p.category === category) && (showOff || p.isActive) && (!words || `${p.name} ${p.ingredients} ${p.tags.join(" ")}`.toLowerCase().includes(words)),
+  const shown = codeFirst(
+    (data?.products ?? []).filter((p) => (!category || p.category === category) && (showOff || p.isActive) && (!words || `${p.code ?? ""} ${p.name} ${p.ingredients} ${p.tags.join(" ")}`.toLowerCase().includes(words))),
+    words,
+    (p) => p.code,
   );
   /** A price column nothing in the list is sold by is left out. */
   const priced = PRICES.filter(([field]) => shown.some((p) => p[field] !== null));
@@ -57,7 +60,7 @@ export function CatalogueScreen() {
         {query.error ? <LoadError message={query.error} onRetry={query.reload} /> : null}
         {tab === "sweets" ? (
           <div className="flex flex-wrap items-center gap-3">
-            <SearchInput className="w-full sm:w-64" delay={100} label="Search the catalogue" placeholder="Search name or ingredient…" value={search} onChange={setSearch} />
+            <SearchInput className="w-full sm:w-64" delay={100} label="Search the catalogue" placeholder="Search code, name or ingredient…" value={search} onChange={setSearch} />
             <Combobox
               className="w-full sm:w-56"
               aria-label="Category"
@@ -79,6 +82,7 @@ export function CatalogueScreen() {
             <table className="table-quiet">
               <thead>
                 <tr>
+                  <th>Code</th>
                   <th>Item</th>
                   <th className="max-md:hidden">Category</th>
                   {priced.map(([field, label]) => (
@@ -93,6 +97,7 @@ export function CatalogueScreen() {
               <tbody>
                 {shown.map((p, i) => (
                   <tr key={p.id} style={rowDelay(i)} className="row-enter cursor-pointer" onClick={() => nav.push(`/catalogue/${p.ref ?? p.id}`)}>
+                    <td className="whitespace-nowrap text-slate-600 tabular-nums">{p.code || <span className="text-slate-300">·</span>}</td>
                     <td>
                       <span className="flex items-center gap-3">
                         <Photo src={p.imageUrl} size={28} />

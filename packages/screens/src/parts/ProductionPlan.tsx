@@ -20,7 +20,7 @@ export function productOptions(catalogue: Catalogue, boms: BomRow[], chosen: str
   return catalogue.products
     .filter((p) => p.isActive || p.id === chosen)
     .sort((a, z) => Number(made.has(z.id)) - Number(made.has(a.id)) || a.name.localeCompare(z.name))
-    .map((p) => ({ value: p.id, label: p.name, hint: made.has(p.id) ? "Has recipe" : undefined }));
+    .map((p) => ({ value: p.id, label: p.name, code: p.code, hint: made.has(p.id) ? "Has recipe" : undefined }));
 }
 
 export const recipeFor = (boms: BomRow[], productId: string | null | undefined) => boms.find((b) => b.kind === "recipe" && b.isActive && b.productId === productId);

@@ -6,6 +6,7 @@ import { useId, useState, type FormEvent, type KeyboardEvent } from "react";
 import { DISPLAY_UNIT, amountFor, formatMoney, formatQty, todayIso, type OpeningStockInput, type StockKind, type UnitKind } from "@hetal/core";
 import { Button, Checkbox, Input, Modal, Notice, Picker, SearchInput, StatusBadge, cn, keyLabel, parseTypedDate, useConfirm } from "@hetal/ui";
 import { useApp } from "../context";
+import { codeFirst } from "./itemCode";
 import { useSave } from "./FormDialog";
 import { longDate, plural } from "./period";
 import { KeyHints, MoneyInput, QtyInput, parsePaise, parseQty, targetKey } from "./stockInput";
@@ -13,6 +14,7 @@ import { KeyHints, MoneyInput, QtyInput, parsePaise, parseQty, targetKey } from 
 export interface SheetItem {
   kind: StockKind;
   itemId: string;
+  code?: string;
   name: string;
   group: string;
   unit: UnitKind;
@@ -43,7 +45,7 @@ export function StockOpeningSheet({ title, items, onClose, onSaved }: { title: s
   const today = todayIso();
 
   const words = search.trim().toLowerCase();
-  const shown = items.filter((i) => (!words || `${i.name} ${i.group}`.toLowerCase().includes(words)) && (!onlyNew || i.onHandQty === 0 || typed[targetKey(i)]?.qty));
+  const shown = codeFirst(items.filter((i) => (!words || `${i.code ?? ""} ${i.name} ${i.group}`.toLowerCase().includes(words)) && (!onlyNew || i.onHandQty === 0 || typed[targetKey(i)]?.qty)), words, (i) => i.code);
 
   // Rows filtered out of sight keep what was typed in them, and are saved with the rest.
   const filled = items.flatMap((item) => {
@@ -154,7 +156,7 @@ export function StockOpeningSheet({ title, items, onClose, onSaved }: { title: s
               setTimeout(() => focus(sheet, 0, "qty"), 0);
             }}
           >
-            <SearchInput delay={100} autoFocus label="Find an item" placeholder="Find an item…" value={search} onChange={setSearch} />
+            <SearchInput delay={100} autoFocus label="Find an item" placeholder="Code or name…" value={search} onChange={setSearch} />
           </div>
           <Checkbox label="Only items with nothing entered" checked={onlyNew} onChange={(e) => setOnlyNew(e.target.checked)} />
           <span className="flex items-center gap-2 text-sm text-slate-600 sm:ml-auto">
@@ -202,6 +204,7 @@ export function StockOpeningSheet({ title, items, onClose, onSaved }: { title: s
               return (
                 <tr key={targetKey(item)} className={PHONE_ROW}>
                   <td className="min-w-32 max-sm:row-span-2 max-sm:min-w-0">
+                    {item.code ? <span className="mr-1.5 rounded bg-slate-100 px-1 text-[11px] font-medium text-slate-600 tabular-nums">{item.code}</span> : null}
                     <span className="font-medium">{item.name}</span>
                     <span className="block text-xs text-slate-500">{item.group}</span>
                     <span className="block sm:hidden">{item.onHandQty ? stock : null}</span>

@@ -7,6 +7,7 @@ import { Boxes, PackagePlus } from "lucide-react";
 import { CATEGORY_LABELS, addDays, formatMoney, formatQty, todayIso, type Category, type FinishedRow, type StockAction, type StockAlerts } from "@hetal/core";
 import { Button, Checkbox, Combobox, EmptyState, Link, Notice, SearchInput, SegmentedControl, StatusBadge, cn, keyLabel, useContextMenu, useShortcuts } from "@hetal/ui";
 import { useApp, useCan, useQuery, useRemembered } from "../context";
+import { codeFirst } from "../parts/itemCode";
 import { plural, shortDate } from "../parts/period";
 import { LoadError, Loading, Page } from "../parts/shared";
 import { StockAlertStrip, type AlertGroup } from "../parts/StockAlertStrip";
@@ -49,14 +50,15 @@ export function FinishedStockScreen() {
 
   const needsAction = (r: FinishedRow) => r.toMakeQty > 0 || r.low || Boolean(r.expiresOn && r.expiresOn <= soon);
   const words = search.trim().toLowerCase();
-  const rows = all
+  const found = all
     .filter(
       (r) =>
         (!category || r.category === category) &&
-        (!words || `${r.name} ${r.group}`.toLowerCase().includes(words)) &&
+        (!words || `${r.code ?? ""} ${r.name} ${r.group}`.toLowerCase().includes(words)) &&
         (view === "all" || (view === "stock" ? r.onHandQty !== 0 : view === "action" ? needsAction(r) : r.blockedQty > 0 || r.upcomingQty > 0)),
     )
     .sort((a, b) => urgency(a) - urgency(b));
+  const rows = codeFirst(found, words, (r) => r.code);
   const cursor = useRowCursor(rows.map((r) => r.productId));
   const current = rows.find((r) => r.productId === cursor.id);
   const chosen = rows.filter((r) => picked.has(r.productId));
@@ -169,7 +171,7 @@ export function FinishedStockScreen() {
           </Notice>
         ) : null}
         <div className="flex flex-wrap items-center gap-3">
-          <SearchInput className="w-full sm:w-64" delay={100} label="Search finished stock" placeholder="Search items…" value={search} onChange={setSearch} />
+          <SearchInput className="w-full sm:w-64" delay={100} label="Search finished stock" placeholder="Search code or name…" value={search} onChange={setSearch} />
           <Combobox
             className="w-full sm:w-52"
             aria-label="Category"
@@ -232,6 +234,7 @@ export function FinishedStockScreen() {
                         onChange={(e) => pick(rows.map((r) => r.productId), e.target.checked)}
                       />
                     </th>
+                    <th className="max-sm:hidden">Code</th>
                     <th>Item</th>
                     <th className="text-right">On hand</th>
                     <th className="max-lg:hidden">Set aside</th>
@@ -269,11 +272,13 @@ export function FinishedStockScreen() {
                         <td className="max-sm:hidden" onClick={(e) => e.stopPropagation()}>
                           <Checkbox aria-label={`Tick ${r.name}`} checked={picked.has(r.productId)} onChange={(e) => pick([r.productId], e.target.checked)} />
                         </td>
+                        <td className="whitespace-nowrap text-slate-600 tabular-nums max-sm:hidden">{r.code || <span className="text-slate-300">·</span>}</td>
                         <td className="min-w-24 sm:min-w-32">
                           <button type="button" className="text-left font-semibold" onClick={() => setHistory(r.productId)}>
                             {r.name}
                           </button>
                           <span className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                            {r.code ? <span className="tabular-nums sm:hidden">{r.code}</span> : null}
                             <span>{r.group}</span>
                             {r.expiresOn && r.expiresOn <= soon ? <span className="font-semibold text-status-error-fg">{expiryText(r.expiresOn, today)}</span> : null}
                             {r.isActive ? null : <StatusBadge tone="neutral">Off sale</StatusBadge>}
@@ -386,7 +391,7 @@ export function FinishedStockScreen() {
           items={all
             .filter((r) => r.isActive)
             .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name))
-            .map((r) => ({ kind: "product", itemId: r.productId, name: r.name, group: r.group, unit: r.unit, onHandQty: r.onHandQty }))}
+            .map((r) => ({ kind: "product", itemId: r.productId, code: r.code, name: r.name, group: r.group, unit: r.unit, onHandQty: r.onHandQty }))}
           onClose={() => setSheet(false)}
           onSaved={query.reload}
         />

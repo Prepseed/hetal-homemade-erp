@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { AlarmClock, Bike, CalendarClock, CircleCheck, IndianRupee, SearchX, Truck, Wallet } from "lucide-react";
 import {
   PAYMENT_CHANNEL_LABELS,
-  PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
   TIME_ZONE,
   formatDateTime,
@@ -22,6 +21,7 @@ import { errorMessage } from "@hetal/core/client";
 import { BarList, Button, Card, CardHeader, ChartCard, Checkbox, DonutChart, EmptyState, Kbd, Link, Notice, SearchInput, SegmentedControl, Spinner, StatCard, StatusBadge, Tabs, TrendChart, cn, useConfirm, useShortcuts, useToast, type ChartTone, type TrendPoint } from "@hetal/ui";
 import { useApp, useCan, useQuery, useRemembered } from "../context";
 import { ExportMenu, type ExportChoice } from "../parts/ExportControls";
+import { METHOD_TONES, methodsShown } from "../parts/reports/common";
 import { PeriodBar, useListPeriod } from "../parts/ListPeriod";
 import { bucketise, compactRupees, plural, shortDate } from "../parts/period";
 import { PromiseDialog } from "../parts/PromiseDialog";
@@ -31,7 +31,6 @@ type TabKey = "received" | "delivery" | "dues" | "promises";
 const TABS: TabKey[] = ["received", "delivery", "dues", "promises"];
 /** What a link or a reminder may ask for: `/collections?tab=...`. */
 const ASKED: Record<string, TabKey> = { received: "received", delivery: "delivery", "with-delivery": "delivery", dues: "dues", promises: "promises", commitments: "promises" };
-const METHOD_TONES: Record<PaymentMethod, ChartTone> = { cash: "primary", card: "series-2", paytm: "series-3", upi: "series-4" };
 
 const sum = <T,>(rows: T[], pick: (row: T) => number) => rows.reduce((total, row) => total + pick(row), 0);
 const enter = (i: number) => (i < 12 ? { className: "row-enter", style: { "--i": Math.min(i, 6) } as CSSProperties } : { className: undefined, style: undefined });
@@ -145,10 +144,10 @@ function byHour(rows: CollectionRow[]): TrendPoint[] {
 
 function Charts({ data }: { data: Collections }) {
   const oneDay = data.from === data.to;
-  const { unit, buckets } = bucketise(data.daily.map((d) => ({ date: d.date, orders: 0, boxes: 0, valuePaise: d.amountPaise, pickup: 0, delivery: 0 })));
+  const { unit, buckets } = bucketise(data.daily.map((d) => ({ date: d.date, orders: 0, boxes: 0, valuePaise: d.amountPaise, returnedPaise: 0, pickup: 0, delivery: 0 })));
   const points: TrendPoint[] = oneDay ? byHour(data.received) : buckets.map((b) => ({ key: b.key, label: b.label, readout: b.readout, value: b.valuePaise }));
   const title = oneDay ? "Money received by the hour" : `Money received by ${unit}`;
-  const methods = PAYMENT_METHODS.map((key) => {
+  const methods = methodsShown((method) => data.byMethod.find((m) => m.key === method)?.amountPaise ?? 0).map((key) => {
     const found = data.byMethod.find((m) => m.key === key);
     return { key, label: PAYMENT_METHOD_LABELS[key], value: found?.amountPaise ?? 0, detail: plural(found?.count ?? 0, "payment"), tone: METHOD_TONES[key] };
   }).filter((m) => m.value > 0);
@@ -433,12 +432,12 @@ function usePromiseSteps(onDone: () => void) {
   };
 }
 
-type Editing = { order: { id: string; orderNo: string; totalPaise: number; paidPaise: number }; promise?: PaymentPromise };
+type Editing = { order: { id: string; orderNo: string; totalPaise: number; paidPaise: number; paymentDueDate?: string }; promise?: PaymentPromise };
 
 function Dues({ rows, searching, onDone }: { rows: DueRow[]; searching: boolean; onDone: () => void }) {
   const can = useCan();
   const [editing, setEditing] = useState<Editing | null>(null);
-  const edit = (row: DueRow) => setEditing({ order: { id: row.orderRef, orderNo: row.orderNo, totalPaise: row.totalPaise, paidPaise: row.paidPaise }, promise: row.promise ?? undefined });
+  const edit = (row: DueRow) => setEditing({ order: { id: row.orderRef, orderNo: row.orderNo, totalPaise: row.totalPaise, paidPaise: row.paidPaise, paymentDueDate: row.paymentDueDate }, promise: row.promise ?? undefined });
   const sorted = [...rows].sort((a, b) => a.requiredDate.localeCompare(b.requiredDate));
   return (
     <>
@@ -449,6 +448,7 @@ function Dues({ rows, searching, onDone }: { rows: DueRow[]; searching: boolean;
               <tr>
                 <th>Order and customer</th>
                 <th className="text-right">Due</th>
+                <th>Pay by</th>
                 <th>Needed</th>
                 <th>Goods</th>
                 <th className="text-right">Total</th>
@@ -461,6 +461,16 @@ function Dues({ rows, searching, onDone }: { rows: DueRow[]; searching: boolean;
                 <tr key={r.orderRef} {...enter(i)}>
                   <OrderCell orderRef={r.orderRef} orderNo={r.orderNo} name={r.customerName} phone={r.phone} />
                   <td className="text-right font-semibold whitespace-nowrap text-status-warning-fg tabular-nums">{formatMoney(r.duePaise)}</td>
+                  <td className="whitespace-nowrap">
+                    {r.paymentDueDate ? (
+                      <span className={cn(r.paymentDueDate < todayIso() && "font-semibold text-status-error-fg")}>
+                        {shortDate(r.paymentDueDate)}
+                        {r.paymentDueDate < todayIso() ? <span className="block text-xs">Overdue</span> : null}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">—</span>
+                    )}
+                  </td>
                   <td className="whitespace-nowrap">{formatDay(r.requiredDate)}</td>
                   <td>
                     <span className="block whitespace-nowrap">
@@ -468,7 +478,10 @@ function Dues({ rows, searching, onDone }: { rows: DueRow[]; searching: boolean;
                     </span>
                     {r.collectOnDelivery ? <span className="block text-xs text-slate-500">Collect on delivery{r.deliveryPerson ? `: ${r.deliveryPerson}` : ""}</span> : null}
                   </td>
-                  <td className="text-right whitespace-nowrap tabular-nums">{formatMoney(r.totalPaise)}</td>
+                  <td className="text-right whitespace-nowrap tabular-nums">
+                    {formatMoney(r.totalPaise)}
+                    {r.returnedPaise ? <span className="block text-xs text-slate-500">after {formatMoney(r.returnedPaise)} returned</span> : null}
+                  </td>
                   <td className="text-right whitespace-nowrap text-slate-500 tabular-nums">{formatMoney(r.paidPaise)}</td>
                   <td className="min-w-44">
                     {r.promise ? (
@@ -502,7 +515,7 @@ function Dues({ rows, searching, onDone }: { rows: DueRow[]; searching: boolean;
               <tr className="border-t border-border font-semibold">
                 <td className="px-4 py-2.5">{plural(sorted.length, "order")}</td>
                 <td className="px-3 py-2.5 text-right whitespace-nowrap tabular-nums">{formatMoney(sum(sorted, (r) => r.duePaise))}</td>
-                <td colSpan={5} />
+                <td colSpan={6} />
               </tr>
             </tfoot>
           </table>

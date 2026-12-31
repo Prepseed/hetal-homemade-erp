@@ -1,27 +1,25 @@
 /** Money that actually came in, by the day it was paid. */
-import { PAYMENT_CHANNELS, PAYMENT_CHANNEL_LABELS, PAYMENT_METHODS, PAYMENT_METHOD_LABELS, formatDay, type MoneyReport } from "@hetal/core";
+import { PAYMENT_CHANNELS, PAYMENT_CHANNEL_LABELS, PAYMENT_METHOD_LABELS, emptyMethodTotals, formatDay, type MoneyReport, type PaymentMethod } from "@hetal/core";
 import { ChartCard, DonutChart, StatTile, TrendChart } from "@hetal/ui";
 import { compactRupees, groupByPeriod, partNote, plural, rupees, sumOf } from "../period";
-import { METHOD_TONES, UNIT_HEADER, chartTable, count, fillDays, methodSegments, share } from "./common";
+import { METHOD_TONES, UNIT_HEADER, chartTable, count, fillDays, methodSegments, methodsShown, share } from "./common";
 import { ReportTable, type Column } from "./ReportTable";
 
 type Day = MoneyReport["income"]["daily"][number] & { netPaise: number };
 
-const METHOD_FIELD = { cash: "cashPaise", card: "cardPaise", paytm: "paytmPaise", upi: "upiPaise" } as const;
-
 export function Income({ report }: { report: MoneyReport }) {
   const { income, sales } = report;
   const net = new Map(sales.daily.map((d) => [d.date, d.netPaise]));
-  const days: Day[] = fillDays(report, income.daily, (date) => ({ date, cashPaise: 0, cardPaise: 0, paytmPaise: 0, upiPaise: 0, totalPaise: 0 })).map((d) => ({ ...d, netPaise: net.get(d.date) ?? 0 }));
+  const days: Day[] = fillDays(report, income.daily, (date) => ({ date, ...emptyMethodTotals(), totalPaise: 0 })).map((d) => ({ ...d, netPaise: net.get(d.date) ?? 0 }));
+  // A way of paying nobody used in the period is not given a column.
+  // Added up without signs: a refund on one day must not hide the column its payment is in on another.
+  const shown = methodsShown((m) => sumOf(days, (d) => Math.abs(d[`${m}Paise`])));
   const { unit, groups } = groupByPeriod(days);
   const buckets = groups.map((g) => ({
     key: g.key,
     label: g.label,
     readout: g.readout,
-    cash: sumOf(g.days, (d) => d.cashPaise),
-    card: sumOf(g.days, (d) => d.cardPaise),
-    paytm: sumOf(g.days, (d) => d.paytmPaise),
-    upi: sumOf(g.days, (d) => d.upiPaise),
+    by: Object.fromEntries(shown.map((m) => [m, sumOf(g.days, (d) => d[`${m}Paise`])])) as Record<PaymentMethod, number>,
     total: sumOf(g.days, (d) => d.totalPaise),
     net: sumOf(g.days, (d) => d.netPaise),
   }));
@@ -35,8 +33,8 @@ export function Income({ report }: { report: MoneyReport }) {
 
   const columns: Column<Day>[] = [
     { key: "date", header: "Date", sort: (d) => d.date, cell: (d) => <span className="whitespace-nowrap">{formatDay(d.date)}</span> },
-    ...PAYMENT_METHODS.map((key): Column<Day> => {
-      const field = METHOD_FIELD[key];
+    ...shown.map((key): Column<Day> => {
+      const field = `${key}Paise` as const;
       return { key, header: PAYMENT_METHOD_LABELS[key], numeric: true, from: "md", sort: (d) => d[field], cell: (d) => rupees(d[field]), total: rupees(sumOf(days, (d) => d[field])) };
     }),
     { key: "total", header: "Received", numeric: true, sort: (d) => d.totalPaise, cell: (d) => rupees(d.totalPaise), total: rupees(income.receivedPaise), className: "font-semibold" },
@@ -48,7 +46,7 @@ export function Income({ report }: { report: MoneyReport }) {
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatTile label="Money received" value={rupees(income.receivedPaise)} hint="By the date it was paid" spark={buckets.length > 1 ? buckets.map((b) => b.total) : undefined} sparkLabel={`Money received by ${unit}`} />
         <StatTile label="Payments" value={count(income.count)} hint={income.count ? `Average ${rupees(income.receivedPaise / income.count)}` : "None in this period"} />
-        <StatTile label="Net sales" value={rupees(sales.netPaise)} hint="By the date needed, after discounts" />
+        <StatTile label="Net sales" value={rupees(sales.netPaise)} hint={sales.returnedPaise ? `After discounts · ${rupees(sales.netPaise - sales.returnedPaise)} after ${rupees(sales.returnedPaise)} of returns` : "By the date needed, after discounts"} />
         <StatTile label="Taken on delivery" value={rupees(atDoor)} hint={`${share(atDoor, income.receivedPaise)} of the money received`} />
         {methods.map((m) => (
           <StatTile key={m.key} label={m.label} value={rupees(m.value)} hint={`${share(m.value, income.receivedPaise)} · ${m.detail}`} />
@@ -59,15 +57,15 @@ export function Income({ report }: { report: MoneyReport }) {
         title={`Money received by ${unit} and method`}
         footer={partNote(unit, report.from, report.to)}
         table={chartTable(UNIT_HEADER[unit], buckets, (b) => ({ key: b.key, name: b.readout }), [
-          ...PAYMENT_METHODS.map((key): [string, string, (b: Bucket) => string] => [key, PAYMENT_METHOD_LABELS[key], (b) => rupees(b[key])]),
+          ...shown.map((key): [string, string, (b: Bucket) => string] => [key, PAYMENT_METHOD_LABELS[key], (b) => rupees(b.by[key])]),
           ["total", "Total", (b) => rupees(b.total)],
         ])}
       >
         <TrendChart
           kind="stacked-columns"
           valueLabel="Received"
-          series={PAYMENT_METHODS.map((key) => ({ key, label: PAYMENT_METHOD_LABELS[key], tone: METHOD_TONES[key] }))}
-          points={buckets.map((b) => ({ key: b.key, label: b.label, readout: b.readout, values: { cash: b.cash, card: b.card, paytm: b.paytm, upi: b.upi } }))}
+          series={shown.map((key) => ({ key, label: PAYMENT_METHOD_LABELS[key], tone: METHOD_TONES[key] }))}
+          points={buckets.map((b) => ({ key: b.key, label: b.label, readout: b.readout, values: b.by }))}
           labels="peak"
           formatValue={rupees}
           formatShort={compactRupees}

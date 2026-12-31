@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Plus, Trash2 } from "lucide-react";
 import { CATEGORY_LABELS, EACH, MIXED_PACKS, WEIGHT_PACKS, addDays, bookedListPrice, boxRows, formatMoney, formatQty, isSweet, mixedVarietyCounts, orderNeeds, packLabel, packsOf, priceForPack, priceLines, pricePerKg, priceMoved, todayIso, unitPrice, type AvailabilityRow, type BoxType, type Catalogue, type LineIssue, type OrderLine, type PackGrams, type PricedLine, type Product, type UnitKind, type Variety } from "@hetal/core";
 import { Button, Checkbox, Combobox, IconButton, Stepper, cn, useShortcuts, type ComboboxOption } from "@hetal/ui";
+import { BY_HAND_KEYS, OwnPriceBox } from "./byHand";
+import { SizeChips, stepSize } from "./packSizes";
 import { Warning } from "./shared";
 
 export const newLineId = () => Math.random().toString(36).slice(2, 10);
@@ -93,7 +95,7 @@ export function CoverNote({ cover }: { cover: Cover }) {
 }
 
 /** Kilos typed, grams kept. The box holds what was typed, so "1." can go on to become "1.5". */
-function WeightInput({ grams, invalid, onChange }: { grams: number | null | undefined; invalid?: boolean; onChange: (grams: number | null) => void }) {
+function WeightInput({ grams, sizes, invalid, onChange }: { grams: number | null | undefined; sizes: readonly number[]; invalid?: boolean; onChange: (grams: number | null) => void }) {
   const shown = (g: number | null | undefined) => (g ? String(g / 1000) : "");
   const [text, setText] = useState(() => shown(grams));
   useEffect(() => {
@@ -109,6 +111,11 @@ function WeightInput({ grams, invalid, onChange }: { grams: number | null | unde
         placeholder="0"
         value={text}
         onFocus={(e) => e.target.select()}
+        onKeyDown={(e) => {
+          if (!sizes.length || e.altKey || e.ctrlKey || e.metaKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+          e.preventDefault();
+          onChange(stepSize(sizes, grams, e.key === "ArrowUp"));
+        }}
         onChange={(e) => {
           const next = /^\d*(\.\d{0,3})?/.exec(e.target.value.replace(/[^\d.]/g, ""))![0];
           setText(next);
@@ -132,6 +139,8 @@ export function LineEditor({
   previous,
   bulk,
   cover,
+  byHand,
+  coupon,
 }: {
   lines: OrderLine[];
   onChange: (lines: OrderLine[]) => void;
@@ -146,6 +155,10 @@ export function LineEditor({
   bulk?: boolean;
   /** What finished stock covers, by line id. */
   cover?: ReadonlyMap<string, Cover>;
+  /** Offer a price of one's own and "complimentary" on each line: staff who bill. */
+  byHand?: boolean;
+  /** The coupon typed for the order, so a line shows what it takes off. */
+  coupon?: string;
 }) {
   const root = useRef<HTMLDivElement>(null);
   /** The item to put the cursor on after one is added or removed. */
@@ -181,7 +194,19 @@ export function LineEditor({
     setTimeout(() => (blankLine ? focusLine(lines.length - 1) : add()), 0);
   }, [startAdding]);
 
+  /** The item the cursor is in, or the last one. */
+  const here = () => {
+    const id = (document.activeElement?.closest("[data-line]") as HTMLElement | null)?.dataset.line ?? lines.at(-1)!.id;
+    return root.current?.querySelector<HTMLElement>(`[data-line="${id}"]`);
+  };
+
   useShortcuts([
+    ...(byHand
+      ? [
+          { keys: BY_HAND_KEYS.price, label: "Own price", group: "Order form", run: () => here()?.querySelector<HTMLInputElement>("input[data-own-price]")?.focus() },
+          { keys: BY_HAND_KEYS.free, label: "Item free / charged", group: "Order form", run: () => here()?.querySelector<HTMLInputElement>("input[data-free]")?.click() },
+        ]
+      : []),
     { keys: "alt+a", label: "Add item", group: "Order form", bar: true, run: add },
     {
       keys: "alt+d",
@@ -205,6 +230,8 @@ export function LineEditor({
           catalogue={catalogue}
           previous={previous}
           bulk={bulk}
+          byHand={byHand}
+          coupon={coupon}
           cover={cover?.get(line.id)}
           issue={issues.find((x) => x.line === i)?.message}
           autoFocus={autoFocusFirst && i === 0}
@@ -225,6 +252,8 @@ function Line({
   catalogue,
   previous,
   bulk,
+  byHand,
+  coupon,
   cover,
   issue,
   autoFocus,
@@ -236,6 +265,8 @@ function Line({
   catalogue: Catalogue;
   previous?: readonly PricedLine[];
   bulk?: boolean;
+  byHand?: boolean;
+  coupon?: string;
   cover?: Cover;
   issue?: string;
   autoFocus?: boolean;
@@ -248,7 +279,7 @@ function Line({
   const sweets = (category: string | null, pack: PackGrams | null): ComboboxOption[] =>
     catalogue.products
       .filter((p) => p.isActive && isSweet(p) && (!category || p.category === category) && (pack === null || priceForPack(p, pack) !== null))
-      .map((p) => ({ value: p.id, label: p.name, hint: pack !== null ? formatMoney(priceForPack(p, pack)) : CATEGORY_LABELS[p.category] }));
+      .map((p) => ({ value: p.id, label: p.name, code: p.code, hint: pack !== null ? formatMoney(priceForPack(p, pack)) : CATEGORY_LABELS[p.category] }));
 
   /** A single item can be anything on sale; choosing it then offers only the packs it is sold in. */
   const chosen = catalogue.products.find((p) => p.id === line.productId);
@@ -257,22 +288,23 @@ function Line({
     .filter((p) => p.isActive && packsOf(p).length)
     .map((p) => {
       const pack = line.packGrams !== null && priceForPack(p, line.packGrams) !== null ? line.packGrams : packsOf(p)[0]!;
-      return { value: p.id, label: p.name, hint: `${packName(pack, p)} ${formatMoney(priceForPack(p, pack))}` };
+      return { value: p.id, label: p.name, code: p.code, hint: `${packName(pack, p)} ${formatMoney(priceForPack(p, pack))}` };
     });
   const choose = (productId: string) => {
     const packs = packsOf(catalogue.products.find((p) => p.id === productId)!);
     const keep = line.packGrams !== null && packs.includes(line.packGrams);
-    set({ productId, packGrams: keep ? line.packGrams : packs.includes(500) ? 500 : packs[0]! });
+    // A price typed for one thing does not carry over to another.
+    set({ productId, packGrams: keep ? line.packGrams : packs.includes(500) ? 500 : packs[0]!, ...(productId === line.productId ? {} : { ownPricePaise: null }) });
   };
   const packChoices: readonly PackGrams[] = line.kind === "mixed" ? MIXED_PACKS : chosen ? packsOf(chosen) : WEIGHT_PACKS;
   const perKg = chosen ? pricePerKg(chosen) : null;
   const weighed: ComboboxOption[] = catalogue.products
     .filter((p) => p.isActive && pricePerKg(p) !== null)
-    .map((p) => ({ value: p.id, label: p.name, hint: `${formatMoney(pricePerKg(p))} / kg` }));
+    .map((p) => ({ value: p.id, label: p.name, code: p.code, hint: `${formatMoney(pricePerKg(p))} / kg` }));
 
   /** Changing the kind keeps what still makes sense: the packing wishes, and the sweet between single and by weight. */
   const changeKind = (kind: OrderLine["kind"]) => {
-    const next: OrderLine = { ...emptyLine(kind), id: line.id, boxes: line.boxes, sleeve: line.sleeve, separateBag: line.separateBag, sticker: line.sticker, note: line.note };
+    const next: OrderLine = { ...emptyLine(kind), id: line.id, boxes: line.boxes, sleeve: line.sleeve, separateBag: line.separateBag, sticker: line.sticker, note: line.note, complimentary: line.complimentary };
     if (chosen && kind === "loose" && perKg !== null) next.productId = chosen.id;
     if (chosen && kind === "single" && line.kind === "loose") {
       const packs = packsOf(chosen);
@@ -285,10 +317,12 @@ function Line({
   const setVariety = (at: number, patch: Partial<Variety>) => set({ varieties: line.varieties.map((v, i) => (i === at ? { ...v, ...patch } : v)) });
   const pieces = line.varieties.reduce((s, v) => s + (v.pieces ?? 0), 0);
   // What the order will charge for it: today's list price less the best offer, or the price already agreed.
-  const priced = priceLines([line], catalogue, previous)[0]!;
+  const priced = priceLines([line], catalogue, previous, coupon)[0]!;
   const list = bookedListPrice(priced);
   const each = priced.unitPricePaise;
   const off = list - each;
+  const free = Boolean(line.complimentary);
+  const own = !free && Boolean(line.ownPricePaise);
   const moved = priceMoved(priced, catalogue);
 
   return (
@@ -310,7 +344,7 @@ function Line({
         {line.kind === "single" ? (
           <Combobox mode="type" aria-label="Item" placeholder="Sweet, coffee, combo…" value={line.productId} options={items} onChange={choose} />
         ) : line.kind === "loose" ? (
-          <Combobox mode="type" aria-label="Item" placeholder="Sold by weight…" value={line.productId} options={weighed} onChange={(productId) => set({ productId })} />
+          <Combobox mode="type" aria-label="Item" placeholder="Sold by weight…" value={line.productId} options={weighed} onChange={(productId) => set({ productId, ...(productId === line.productId ? {} : { ownPricePaise: null }) })} />
         ) : line.kind === "special" ? (
           <Combobox
             mode="type"
@@ -320,7 +354,7 @@ function Line({
             options={catalogue.boxTypes.filter((b) => b.isActive).map((b) => ({ value: b.id, label: b.name, hint: `${b.pieces} pc · ${formatMoney(b.pricePaise)}` }))}
             onChange={(id) => {
               const next = catalogue.boxTypes.find((b) => b.id === id);
-              if (next && id !== line.boxTypeId) set({ boxTypeId: id, varieties: boxRows(next, catalogue) });
+              if (next && id !== line.boxTypeId) set({ boxTypeId: id, varieties: boxRows(next, catalogue), ownPricePaise: null });
             }}
           />
         ) : (
@@ -334,7 +368,7 @@ function Line({
         {line.kind === "special" ? (
           <p className="text-center text-sm text-slate-600">{box ? `${box.pieces} pieces` : ""}</p>
         ) : line.kind === "loose" ? (
-          <WeightInput grams={line.grams} invalid={Boolean(issue && !line.grams)} onChange={(grams) => set({ grams })} />
+          <WeightInput grams={line.grams} sizes={catalogue.packSizes ?? []} invalid={Boolean(issue && !line.grams)} onChange={(grams) => set({ grams })} />
         ) : (
           <Combobox
             aria-label="Pack weight"
@@ -346,7 +380,7 @@ function Line({
             })}
             onChange={(value) => {
               const packGrams = Number(value) as PackGrams;
-              set({ packGrams, ...(line.kind === "mixed" ? { varieties: resize(line.varieties, mixedVarietyCounts(packGrams).includes(line.varieties.length) ? line.varieties.length : 2) } : {}) });
+              set({ packGrams, ...(packGrams === line.packGrams ? {} : { ownPricePaise: null }), ...(line.kind === "mixed" ? { varieties: resize(line.varieties, mixedVarietyCounts(packGrams).includes(line.varieties.length) ? line.varieties.length : 2) } : {}) });
             }}
           />
         )}
@@ -357,9 +391,9 @@ function Line({
         </div>
         <div className="flex min-w-26 flex-1 items-center gap-1">
         <p className="min-w-0 flex-1 text-right text-sm font-semibold tabular-nums">
-          {off > 0 ? <s className="block text-xs font-normal text-slate-500">{formatMoney(list * line.boxes)}</s> : null}
-          {list ? formatMoney(each * line.boxes) : "—"}
-          {list && line.boxes > 1 ? <span className="block text-xs font-normal text-slate-500">{formatMoney(each)} each</span> : null}
+          {list && off !== 0 ? <s className="block text-xs font-normal text-slate-500">{formatMoney(list * line.boxes)}</s> : null}
+          {free ? <span className="block text-status-warning-fg">Complimentary</span> : list || each ? formatMoney(each * line.boxes) : "—"}
+          {!free && each && line.boxes > 1 ? <span className="block text-xs font-normal text-slate-500">{formatMoney(each)} each</span> : null}
           {line.kind === "loose" && perKg !== null ? <span className="block text-xs font-normal text-slate-500">{formatMoney(perKg)} / kg</span> : null}
         </p>
         <IconButton type="button" tabIndex={-1} icon={<Trash2 size={16} />} label="Remove item" variant="ghost" onClick={onRemove} />
@@ -367,9 +401,16 @@ function Line({
         </div>
       </div>
 
-      {off > 0 || moved ? (
+      {line.kind === "loose" ? <SizeChips className="mt-1.5" sizes={catalogue.packSizes ?? []} grams={line.grams} onPick={(grams) => set({ grams })} /> : null}
+
+      {off !== 0 || moved ? (
         <p className="mt-1.5 flex flex-wrap justify-end gap-x-3 text-right text-xs">
-          {off > 0 ? (
+          {own && off !== 0 ? (
+            <span className="font-semibold text-status-warning-fg">
+              Own price: {formatMoney(Math.abs(off))} {off > 0 ? "less" : "more"} on each box
+            </span>
+          ) : null}
+          {off > 0 && !own && !free ? (
             <span className="font-semibold text-status-success-fg">
               {priced.offerName ?? "Offer"}: {formatMoney(off)} off each box
             </span>
@@ -437,6 +478,12 @@ function Line({
       <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <Checkbox label="Sleeve" checked={line.sleeve} onChange={(e) => set({ sleeve: e.target.checked })} />
         <Checkbox label="Separate carry bag" checked={line.separateBag} onChange={(e) => set({ separateBag: e.target.checked })} />
+        {byHand ? (
+          <>
+            <Checkbox data-free label="Complimentary" checked={free} onChange={(e) => set(e.target.checked ? { complimentary: true, ownPricePaise: null } : { complimentary: false })} />
+            {free ? null : <OwnPriceBox paise={line.ownPricePaise} listPaise={list} label={`item ${index + 1}`} onChange={(ownPricePaise) => set({ ownPricePaise })} />}
+          </>
+        ) : null}
         <input className="input w-auto min-w-36 flex-1" aria-label="Sticker text" placeholder="Sticker text" maxLength={200} value={line.sticker} onChange={(e) => set({ sticker: e.target.value })} />
         <input
           className={cn("input w-auto min-w-48 flex-[2_1_12rem]", line.note && "border-status-warning-fg bg-status-warning-bg")}

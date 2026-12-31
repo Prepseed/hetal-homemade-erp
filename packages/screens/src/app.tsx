@@ -1,13 +1,15 @@
 /** The whole application, hosted unchanged by the Next web app and by Electron. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { BarChart3, BookOpen, Boxes, CalendarDays, ChefHat, CookingPot, FilePenLine, IndianRupee, LayoutGrid, ListTree, MessageCircle, PackageCheck, ReceiptText, ScrollText, Settings as SettingsIcon, ShoppingCart, Tag, Truck, UserCog, Users, Wheat } from "lucide-react";
+import { BarChart3, BookOpen, Boxes, Landmark, CalendarDays, ChefHat, CookingPot, FilePenLine, IndianRupee, LayoutGrid, ListTree, MessageCircle, PackageCheck, ReceiptText, ScrollText, Settings as SettingsIcon, ShoppingCart, Tag, Truck, UserCog, Users, Wheat, Undo2 } from "lucide-react";
 import { errorMessage, type ApiClient } from "@hetal/core/client";
 import { ROLE_LABELS, formatMoney, mfaRequired, type Dashboard, type OrderSummary, type Permission, type SessionUser, type StockAlerts } from "@hetal/core";
 import { Button, CommandPalette, ConfirmProvider, LinkProvider, Notice, PrintContext, ShortcutBar, ShortcutHelp, ShortcutProvider, Spinner, ToastProvider, keyLabel, refuseStrayFiles, useActiveShortcuts, useShortcuts, useToast, type Command } from "@hetal/ui";
 import { AppContext, REFRESH_EVENT, useApp, useCan, type Nav, type Platform } from "./context";
+import { ApprovalGate } from "./parts/Approval";
 import { newDraftId, unfinished, useUnfinished } from "./drafts";
 import { Mark } from "./parts/Logo";
 import { MfaResetDialog } from "./parts/MfaReset";
+import { AccountsScreen } from "./screens/Accounts";
 import { AuditScreen } from "./screens/Audit";
 import { CatalogueScreen } from "./screens/Catalogue";
 import { BomsScreen } from "./screens/Boms";
@@ -31,8 +33,10 @@ import { OrderBookScreen } from "./screens/OrderBook";
 import { OrderDetailScreen } from "./screens/OrderDetail";
 import { OrderFormScreen } from "./screens/OrderForm";
 import { PublicOrderScreen } from "./screens/PublicOrder";
+import { ReturnsScreen } from "./screens/Returns";
 import { ReportsScreen } from "./screens/Reports";
 import { SettingsScreen, StaffScreen } from "./screens/Admin";
+import { ImportScreen } from "./screens/Import";
 import { TodayScreen } from "./screens/Today";
 import { WhatsAppScreen } from "./screens/WhatsApp";
 import { MenuSheet, PhoneTabBar, PhoneTopBar } from "./shell/PhoneNav";
@@ -48,6 +52,7 @@ const NAV: NavItem[] = [
   { to: "/kitchen", label: "Kitchen sheet", short: "Kitchen", keys: "f6", icon: ChefHat, need: "orders.view", group: "Orders" },
   { to: "/deliveries", label: "Deliveries", short: "Delivery", keys: "alt+v", icon: Truck, need: "delivery", group: "Orders" },
   { to: "/collections", label: "Collections", short: "Collect", keys: "alt+m", icon: IndianRupee, need: "billing", group: "Orders" },
+  { to: "/returns", label: "Returns", short: "Returns", keys: "alt+z", icon: Undo2, need: "billing", group: "Orders" },
   { to: "/materials", label: "Materials", short: "Materials", keys: "alt+i", icon: Wheat, need: "stock", group: "Stock" },
   { to: "/finished", label: "Finished stock", short: "Stock", keys: "alt+g", icon: Boxes, need: "stock", group: "Stock" },
   { to: "/purchases", label: "Purchases", short: "Buying", keys: "alt+p", icon: ReceiptText, need: "purchase", group: "Stock" },
@@ -58,6 +63,7 @@ const NAV: NavItem[] = [
   { to: "/catalogue", label: "Catalogue", short: "Catalogue", keys: "alt+c", icon: BookOpen, need: "catalogue", group: "Shop" },
   { to: "/offers", label: "Offers", short: "Offers", keys: "alt+o", icon: Tag, need: "discounts", group: "Shop" },
   { to: "/reports", label: "Reports", short: "Reports", keys: "alt+r", icon: BarChart3, need: "reports", group: "Manage" },
+  { to: "/accounts", label: "Accounts", short: "Accounts", keys: "alt+e", icon: Landmark, need: "accounts", group: "Manage" },
   { to: "/audit", label: "Audit trail", short: "Audit", keys: "alt+l", icon: ScrollText, need: "audit", group: "Manage" },
   { to: "/staff", label: "Staff", short: "Staff", keys: "alt+u", icon: UserCog, need: "users", group: "Manage" },
   { to: "/settings", label: "Settings", short: "Settings", keys: "alt+s", icon: SettingsIcon, need: "settings", group: "Manage" },
@@ -74,6 +80,8 @@ function route(path: string): { element: ReactNode; need: Permission } {
   if (first === "catalogue" && second) {
     return { element: second === "box" ? <ItemDetailScreen kind="box" itemRef={third ?? ""} /> : <ItemDetailScreen kind="product" itemRef={second} />, need: "catalogue" };
   }
+  // Reached from Settings, and open to fewer people than it.
+  if (first === "settings" && second === "import") return { element: <ImportScreen />, need: "import" };
   if (first === "customers" && second) return { element: <CustomerDetailScreen customerRef={second} />, need: "customers" };
   const item = NAV.find((n) => n.to === `/${first ?? ""}`);
   const screens: Record<string, ReactNode> = {
@@ -90,7 +98,9 @@ function route(path: string): { element: ReactNode; need: Permission } {
     "/customers": <CustomersScreen />,
     "/deliveries": <DeliveriesScreen />,
     "/collections": <CollectionsScreen />,
+    "/returns": <ReturnsScreen />,
     "/offers": <OffersScreen />,
+    "/accounts": <AccountsScreen />,
     "/audit": <AuditScreen />,
     "/whatsapp": <WhatsAppScreen />,
     "/reports": <ReportsScreen />,
@@ -324,6 +334,7 @@ function Shell() {
       <MenuSheet open={menu} onClose={() => setMenu(false)} items={items} badges={badges} initials={initials} roles={roles} onRefresh={refresh} onSignOut={signOut} onResetAuthenticator={resetAuthenticator} />
       <CommandPalette open={palette} onClose={() => setPalette(false)} commands={commands} search={can("orders.view") ? search : undefined} />
       <ShortcutHelp open={help} onClose={() => setHelp(false)} />
+      <ApprovalGate />
       {resetting ? (
         <MfaResetDialog
           onClose={() => setResetting(false)}

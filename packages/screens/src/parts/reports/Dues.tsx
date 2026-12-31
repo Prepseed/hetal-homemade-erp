@@ -120,7 +120,7 @@ export function Dues({ report }: { report: MoneyReport }) {
           },
           { key: "date", header: "Needed", from: "sm", sort: (r) => r.requiredDate, cell: (r) => <span className="whitespace-nowrap">{formatDay(r.requiredDate)}</span> },
           { key: "status", header: "Where it is", from: "lg", sort: whereabouts, cell: whereabouts },
-          { key: "total", header: "Total", numeric: true, from: "md", sort: (r) => r.totalPaise, cell: (r) => rupees(r.totalPaise), total: rupees(sumOf(rows, (r) => r.totalPaise)) },
+          { key: "total", header: "Total", numeric: true, from: "md", sort: (r) => r.totalPaise, cell: (r) => <>{rupees(r.totalPaise)}{r.returnedPaise ? <span className="block text-xs text-slate-500">after {rupees(r.returnedPaise)} returned</span> : null}</>, total: rupees(sumOf(rows, (r) => r.totalPaise)) },
           { key: "paid", header: "Paid", numeric: true, from: "md", sort: (r) => r.paidPaise, cell: (r) => rupees(r.paidPaise), total: rupees(sumOf(rows, (r) => r.paidPaise)) },
           { key: "due", header: "Due", numeric: true, sort: (r) => r.duePaise, cell: (r) => <span className="font-semibold">{rupees(r.duePaise)}</span>, total: rupees(dues.totalPaise) },
           {

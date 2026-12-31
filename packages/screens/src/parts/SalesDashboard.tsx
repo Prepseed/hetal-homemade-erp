@@ -110,9 +110,17 @@ function Figures({ data, onWiden }: { data: SalesSnapshot; onWiden?: () => void 
   const openDay = (point: TrendPoint) => nav.push(`/orders?date=${point.key}`);
   const openLabel = (point: TrendPoint) => `Open ${shortDate(point.key)} in the order book`;
 
+  const salesHint =
+    [
+      data.returnedPaise ? `${rupees(data.salesPaise - data.returnedPaise)} after ${rupees(data.returnedPaise)} of returns` : "",
+      data.counter.bills ? `Counter ${rupees(data.counter.salesPaise)} · ${plural(data.counter.bills, "bill")}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined;
+
   const tiles = (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <StatTile label="Sales" value={rupees(data.salesPaise)} delta={change(data.salesPaise, previous.salesPaise, rupees)} hint={data.counter.bills ? `Counter ${rupees(data.counter.salesPaise)} · ${plural(data.counter.bills, "bill")}` : undefined} href={reportHref("overview", range)} {...spark((d) => d.salesPaise, "Sales")} />
+      <StatTile label="Sales" value={rupees(data.salesPaise)} delta={change(data.salesPaise, previous.salesPaise, rupees)} hint={salesHint} href={reportHref("overview", range)} {...spark((d) => d.salesPaise, "Sales")} />
       <StatTile label="Money received" value={rupees(data.receivedPaise)} delta={change(data.receivedPaise, previous.receivedPaise, rupees)} href={reportHref("income", range)} {...spark((d) => d.receivedPaise, "Money received")} />
       <StatTile label="Orders" value={count(data.orders)} delta={change(data.orders, previous.orders, count)} {...spark((d) => d.orders, "Orders")} />
       <StatTile label="Boxes" value={count(data.boxes)} delta={change(data.boxes, previous.boxes, count)} {...spark((d) => d.boxes, "Boxes")} />

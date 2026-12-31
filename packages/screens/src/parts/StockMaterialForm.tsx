@@ -3,6 +3,7 @@ import { DISPLAY_UNIT, MATERIAL_KINDS, MATERIAL_KIND_LABELS, UNIT_KINDS, type Ma
 import { Checkbox, Combobox, Field, Input, SegmentedControl, Textarea } from "@hetal/ui";
 import { useApp } from "../context";
 import { MoreDetails } from "./MoreDetails";
+import { codeText } from "./itemCode";
 import { RecordModal } from "./RecordModal";
 import { MoneyInput, QtyInput, parsePaise, parseQty, qtyText } from "./stockInput";
 
@@ -10,6 +11,7 @@ export interface MaterialValues {
   id?: string;
   ref?: string;
   name: string;
+  code: string;
   kind: MaterialKind;
   unit: UnitKind;
   min: string;
@@ -23,12 +25,13 @@ export interface MaterialValues {
   openRate: string;
 }
 
-export const blankMaterial: MaterialValues = { name: "", kind: "raw", unit: "weight", min: "", reorder: "", supplierId: "", hsn: "", gst: "", notes: "", isActive: true, openQty: "", openRate: "" };
+export const blankMaterial: MaterialValues = { name: "", code: "", kind: "raw", unit: "weight", min: "", reorder: "", supplierId: "", hsn: "", gst: "", notes: "", isActive: true, openQty: "", openRate: "" };
 
 export const materialValues = (m: Material): MaterialValues => ({
   id: m.id,
   ref: m.ref,
   name: m.name,
+  code: m.code ?? "",
   kind: m.kind,
   unit: m.unit,
   min: qtyText(m.minQty, m.unit),
@@ -52,6 +55,7 @@ export function MaterialForm({ material, suppliers, onClose, onSaved }: { materi
     const opening = isNew ? parseQty(v.openQty, v.unit) : null;
     const body: MaterialInput = {
       name: v.name,
+      code: v.code,
       kind: v.kind,
       unit: v.unit,
       minQty: parseQty(v.min, v.unit),
@@ -71,9 +75,14 @@ export function MaterialForm({ material, suppliers, onClose, onSaved }: { materi
     <RecordModal title={isNew ? "Add material" : `Edit ${material.name}`} initial={material} onClose={onClose} save={save}>
       {(v, set, errors) => (
         <>
-          <Field label="Name" htmlFor="m-name" error={errors.name}>
-            <Input id="m-name" autoFocus placeholder={v.kind === "raw" ? "Cashew W320, Mava, Sugar…" : "250 g box, Sleeve, Ribbon…"} value={v.name} onChange={(e) => set({ name: e.target.value })} />
-          </Field>
+          <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-3">
+            <Field label="Name" htmlFor="m-name" error={errors.name}>
+              <Input id="m-name" autoFocus placeholder={v.kind === "raw" ? "Cashew W320, Mava, Sugar…" : "250 g box, Sleeve, Ribbon…"} value={v.name} onChange={(e) => set({ name: e.target.value })} />
+            </Field>
+            <Field label="Code" htmlFor="m-code" optional error={errors.code}>
+              <Input id="m-code" autoComplete="off" spellCheck={false} value={v.code} onChange={(e) => set({ code: codeText(e.target.value) })} />
+            </Field>
+          </div>
           <div className="flex flex-wrap gap-x-6 gap-y-3">
             <Field label="Kind">
               <SegmentedControl

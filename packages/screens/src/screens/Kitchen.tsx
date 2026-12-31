@@ -86,7 +86,10 @@ export function KitchenScreen() {
                     <tr key={r.productId} className={cn(at < 12 && "row-enter")} style={at < 12 ? ({ "--i": Math.min(at, 6) } as CSSProperties) : undefined}>
                       <td className="max-md:sticky max-md:left-0 max-md:bg-surface">
                         <span className="font-semibold">{r.name}</span>
-                        <span className="block text-xs text-slate-500">{CATEGORY_LABELS[r.category]}</span>
+                        <span className="block text-xs text-slate-500">
+                          {r.code ? <span className="mr-1.5 font-semibold tabular-nums">{r.code}</span> : null}
+                          {CATEGORY_LABELS[r.category]}
+                        </span>
                       </td>
                       {[r.boxes250, r.boxes300, r.boxes500, r.boxes1000, r.boxesEach].map((n, i) => (
                         <td key={i} className="text-lg font-bold tabular-nums">

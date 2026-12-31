@@ -323,6 +323,22 @@ function Trail({ row }: { row: DeliveryRow }) {
   );
 }
 
+/** Who is to receive it, when that is not the customer. */
+function Receiver({ row }: { row: DeliveryRow }) {
+  const { contactName, contactPhone } = row.extras ?? {};
+  if (!contactName && !contactPhone) return null;
+  return (
+    <span className="block text-xs break-words text-slate-600">
+      Contact: <span className="font-semibold text-ink">{contactName}</span>
+      {contactPhone ? (
+        <a href={`tel:${contactPhone}`} className={cn("text-brand-700 tabular-nums hover:underline", contactName && "ml-1.5")}>
+          {contactPhone}
+        </a>
+      ) : null}
+    </span>
+  );
+}
+
 function DeliveryCard({ row, index, billing, selected, sending, date, onSelect, onStep }: ItemProps & { row: DeliveryRow; index: number }) {
   const money = collectText(row);
   const steps = stepsFor(row, billing);
@@ -350,6 +366,7 @@ function DeliveryCard({ row, index, billing, selected, sending, date, onSelect, 
       <div className="min-w-0">
         <p className="text-base font-semibold break-words">{row.customerName}</p>
         <p className="mt-0.5 text-sm break-words whitespace-pre-line text-slate-700">{row.address || "No address"}</p>
+        <Receiver row={row} />
       </div>
 
       <div className={cn("flex flex-wrap items-baseline justify-between gap-x-3 rounded-control px-3 py-2", TONE_BOX[money.tone])}>
@@ -461,6 +478,7 @@ function DeliveryTable({ groups, billing, selected, sending, date, onSelect, onS
                   <span className="line-clamp-1 text-xs text-slate-600" title={row.address}>
                     {row.address || "No address"}
                   </span>
+                  <Receiver row={row} />
                 </td>
                 <td className="max-w-52 text-slate-600">
                   <span className="block font-semibold text-ink">{plural(row.boxes, "box", "boxes")}</span>

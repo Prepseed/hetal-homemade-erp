@@ -150,7 +150,7 @@ function SendDialog({ orderId, invoice, kind, lastVehicle, shopPincode, onClose,
           {townAndPin("buyer", d, set, "Buyer's", "", !placed)}
         </>
       ) : null}
-      {places && d.shipTo ? (
+      {places && d.shipTo && !invoice.against ? (
         <>
           <p className="text-xs break-words text-slate-500">Delivered to: {d.shipTo.address}</p>
           {townAndPin("ship", d.shipTo, setShip, "Delivery", "shipTo.", eway && !placed)}
@@ -186,12 +186,15 @@ function SendDialog({ orderId, invoice, kind, lastVehicle, shopPincode, onClose,
             <Field label="Buyer's address" htmlFor="address" error={err("address")}>
               <Textarea id="address" rows={2} maxLength={500} value={d.address} onChange={(e) => set({ address: e.target.value })} />
             </Field>
-            <Checkbox
-              label="The goods go to a different address"
-              checked={Boolean(d.shipTo)}
-              onChange={(e) => set({ shipTo: e.target.checked ? { name: "", address: "", city: "", pincode: "", stateCode: invoice.stateCode } : null })}
-            />
-            {d.shipTo ? (
+            {/* A credit note goes out to the buyer alone. The invoice's delivery address is left as it is. */}
+            {invoice.against ? null : (
+              <Checkbox
+                label="The goods go to a different address"
+                checked={Boolean(d.shipTo)}
+                onChange={(e) => set({ shipTo: e.target.checked ? { name: "", address: "", city: "", pincode: "", stateCode: invoice.stateCode } : null })}
+              />
+            )}
+            {d.shipTo && !invoice.against ? (
               <>
                 <Field label="Delivery address" htmlFor="ship-address" error={err("shipTo.address")}>
                   <Textarea id="ship-address" rows={2} maxLength={500} value={d.shipTo.address} onChange={(e) => setShip({ address: e.target.value })} />
@@ -352,8 +355,8 @@ function CancelDialog({ orderId, invoice, which, onClose, onSaved }: DialogProps
         }, "Noted")
       }
     >
-      <Notice tone="warning">{explain}</Notice>
-      {which === "einvoice" ? (
+      <Notice tone="warning">{invoice.against && which === "einvoice" ? "Cancel it on the e-invoice portal first, which is possible for 24 hours after getting it. This only writes down that it was done." : explain}</Notice>
+      {which === "einvoice" && !invoice.against ? (
         <SegmentedControl
           label="How it was corrected"
           fullWidth
@@ -413,7 +416,9 @@ export function PortalCard({ orderId, changedKey, onRemake }: { orderId: string;
   const cancelled = data?.invoices.filter((i) => i.voidedAt && i.onPortal.length) ?? [];
   const irn = current?.einvoiceRecord && !current.einvoiceRecord.cancelled ? current.einvoiceRecord : null;
   const eway = current?.ewayRecord && !current.ewayRecord.cancelled ? current.ewayRecord : null;
-  const fileInvoice = billing && current?.einvoice === "waiting" ? current : null;
+  const credit = data?.creditNotes ?? [];
+  // J takes the invoice first, then the oldest credit note still waiting.
+  const fileInvoice = billing ? ([current, ...[...credit].reverse()].find((i) => i?.einvoice === "waiting") ?? null) : null;
   const fileEway = billing && current && !eway ? current : null;
 
   useShortcuts([
@@ -423,7 +428,7 @@ export function PortalCard({ orderId, changedKey, onRemake }: { orderId: string;
 
   if (query.error && !data) return <Notice tone="error">{query.error}</Notice>;
   if (!data || (!current && !cancelled.length)) return null;
-  if (!billing && !irn && !eway && !cancelled.length) return null;
+  if (!billing && !irn && !eway && !cancelled.length && !credit.some((n) => n.einvoiceRecord)) return null;
 
   const close = () => setDialog(null);
   const shared = dialog ? { orderId, invoice: dialog.invoice, onClose: close, onSaved: query.set } : null;
@@ -535,7 +540,55 @@ export function PortalCard({ orderId, changedKey, onRemake }: { orderId: string;
           </Section>
         ) : null}
 
-        {billing && current && (current.einvoice === "waiting" || (irn && !irn.signedQr)) ? <ResultFileButton onDone={query.reload} /> : null}
+        {credit.map((note) => {
+          const record = note.einvoiceRecord && !note.einvoiceRecord.cancelled ? note.einvoiceRecord : null;
+          return (
+            <Section key={note.invoiceId} name={`Credit note ${note.invoiceNo}`} state={note.einvoice}>
+              <p className="text-xs text-slate-500">
+                E-invoice of type CRN · {formatMoney(note.totalPaise)} against {note.against}
+              </p>
+              {record ? (
+                <>
+                  <p className="text-xs break-all text-slate-600">IRN {record.irn}</p>
+                  {record.ackNo ? (
+                    <p className="text-xs text-slate-600">
+                      Ack. {record.ackNo} · {portalStamp(record.ackDate)}
+                    </p>
+                  ) : null}
+                  {!record.signedQr ? <Notice tone="warning">The signed QR is missing: the credit note prints without its QR code.</Notice> : null}
+                  {billing ? (
+                    <div className={row}>
+                      {!record.signedQr ? (
+                        <Button size="sm" onClick={() => setDialog({ kind: "irn", invoice: note })}>
+                          Add the QR
+                        </Button>
+                      ) : null}
+                      <Button size="sm" variant="ghost" onClick={() => setDialog({ kind: "cancel", invoice: note, which: "einvoice" })}>
+                        Cancelled on portal…
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : note.einvoice === "waiting" ? (
+                <>
+                  <Problems list={note.einvoiceProblems} />
+                  {billing ? (
+                    <div className={row}>
+                      <Button size="sm" onClick={() => setDialog({ kind: "einvoice", invoice: note })}>
+                        E-invoice file
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setDialog({ kind: "irn", invoice: note })}>
+                        Record IRN
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </Section>
+          );
+        })}
+
+        {billing && current && (current.einvoice === "waiting" || (irn && !irn.signedQr) || credit.some((n) => n.einvoice === "waiting" || (n.einvoiceRecord && !n.einvoiceRecord.signedQr))) ? <ResultFileButton onDone={query.reload} /> : null}
 
         {/* A wrong GSTIN or address is put right by a new invoice, even after the goods have gone. Not while a portal holds this one. */}
         {billing && current && onRemake && !irn && !eway ? (

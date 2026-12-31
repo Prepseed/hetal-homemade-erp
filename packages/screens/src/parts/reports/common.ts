@@ -5,12 +5,16 @@ import { plural, type Unit } from "../period";
 
 export const REPORT_TABS = [
   { key: "overview", label: "Overview" },
+  { key: "advance", label: "Advances" },
   { key: "income", label: "Income" },
+  { key: "platforms", label: "Platforms" },
   { key: "items", label: "Items" },
+  { key: "packs", label: "Pack sizes" },
   { key: "customers", label: "Customers" },
   { key: "discounts", label: "Discounts" },
   { key: "dues", label: "Dues" },
   { key: "purchases", label: "Purchases" },
+  { key: "monthly", label: "Month-wise" },
   { key: "stock", label: "Stock" },
   { key: "production", label: "Production" },
   { key: "gst", label: "GST" },
@@ -19,11 +23,14 @@ export type ReportTab = (typeof REPORT_TABS)[number]["key"];
 
 export const reportHref = (tab: ReportTab, range?: ReportQuery) => `/reports?tab=${tab}${range ? `&from=${range.from}&to=${range.to}` : ""}`;
 
-export const SOURCE_LABELS: Record<OrderSource, string> = { counter: "Counter", phone: "Phone", whatsapp: "WhatsApp", online: "Online" };
-export const SOURCE_TONES: Record<OrderSource, ChartTone> = { counter: "primary", phone: "series-2", whatsapp: "series-3", online: "series-4" };
+export const SOURCE_LABELS: Record<OrderSource, string> = { counter: "Counter", phone: "Phone", whatsapp: "WhatsApp", online: "Online", swiggy: "Swiggy", zomato: "Zomato" };
+export const SOURCE_TONES: Record<OrderSource, ChartTone> = { counter: "primary", phone: "series-2", whatsapp: "series-3", online: "series-4", swiggy: "series-5", zomato: "neutral" };
 export const FULFILMENT_LABELS: Record<Fulfilment, string> = { pickup: "Pickup", delivery: "Delivery" };
 export const FULFILMENT_TONES: Record<Fulfilment, ChartTone> = { pickup: "primary", delivery: "series-2" };
-export const METHOD_TONES: Record<PaymentMethod, ChartTone> = { cash: "primary", card: "series-2", paytm: "series-3", upi: "series-4" };
+export const METHOD_TONES: Record<PaymentMethod, ChartTone> = { cash: "primary", card: "series-2", paytm: "series-3", upi: "series-4", cheque: "series-5", bank: "neutral", swiggy: "neutral", zomato: "neutral" };
+
+/** The ways of paying worth a place on screen: the four usual ones, and any other that took money. */
+export const methodsShown = (used: (method: PaymentMethod) => number) => PAYMENT_METHODS.filter((m) => ["cash", "card", "paytm", "upi"].includes(m) || used(m) !== 0);
 
 export const count = (n: number) => n.toLocaleString("en-IN");
 export const share = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : "—");
@@ -38,7 +45,7 @@ export const itemHref = (kind: "product" | "box", ref: string) => (kind === "box
 
 /** Money received by method, always in the same order and colours. */
 export const methodSegments = (rows: readonly { key: PaymentMethod; amountPaise: number; count: number }[]) =>
-  PAYMENT_METHODS.map((key) => {
+  methodsShown((method) => rows.find((row) => row.key === method)?.amountPaise ?? 0).map((key) => {
     const found = rows.find((row) => row.key === key);
     return { key, label: PAYMENT_METHOD_LABELS[key], value: found?.amountPaise ?? 0, detail: plural(found?.count ?? 0, "payment"), tone: METHOD_TONES[key] };
   });

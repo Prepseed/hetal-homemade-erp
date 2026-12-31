@@ -1,5 +1,5 @@
 /** Sales of the period at a glance: by the date the order is needed, confirmed orders only. */
-import { CATEGORY_LABELS, FULFILMENTS, ORDER_SOURCES, formatDay, formatWeight, todayIso, type MoneyReport, type ReportSummary } from "@hetal/core";
+import { CATEGORY_LABELS, FULFILMENTS, ORDER_SOURCES, formatDay, formatWeight, todayIso, type MoneyReport, type ReportSummary, emptyMethodTotals } from "@hetal/core";
 import { BarList, Button, CalendarHeat, Card, ChartCard, DonutChart, EmptyState, StatTile, TrendChart, cn, type TrendPoint } from "@hetal/ui";
 import { useApp, useCan } from "../../context";
 import { bucketise, compactRupees, groupByPeriod, partNote, plural, rupees, shortDate, sumOf, type Bucket } from "../period";
@@ -56,7 +56,7 @@ function Figures({ report, money }: { report: ReportSummary; money: MoneyReport 
   const versus = `previous ${plural(days, "day")}`;
   const per = `by ${unit}`;
   // Payments by the day they were taken, to lay beside sales.
-  const takings = money ? fillDays(report, money.income.daily, (date) => ({ date, cashPaise: 0, cardPaise: 0, paytmPaise: 0, upiPaise: 0, totalPaise: 0 })) : [];
+  const takings = money ? fillDays(report, money.income.daily, (date) => ({ date, ...emptyMethodTotals(), totalPaise: 0 })) : [];
   const received = new Map(groupByPeriod(takings).groups.map((g) => [g.key, sumOf(g.days, (d) => d.totalPaise)]));
   const takenOn = new Map(takings.map((d) => [d.date, d.totalPaise]));
 
@@ -98,6 +98,12 @@ function Figures({ report, money }: { report: ReportSummary; money: MoneyReport 
     { key: "boxes", header: "Boxes", numeric: true, from: "sm", sort: (d) => d.boxes, cell: (d) => d.boxes, total: count(totals.boxes) },
     { key: "value", header: "Sales value", numeric: true, sort: (d) => d.valuePaise, cell: (d) => rupees(d.valuePaise), total: rupees(totals.valuePaise) },
   ];
+  // Only a period with credit notes is given the two columns.
+  if (totals.returnedPaise)
+    columns.push(
+      { key: "returns", header: "Returns", numeric: true, sort: (d) => d.returnedPaise, cell: (d) => rupees(d.returnedPaise), total: rupees(totals.returnedPaise) },
+      { key: "after", header: "After returns", numeric: true, sort: (d) => d.valuePaise - d.returnedPaise, cell: (d) => rupees(d.valuePaise - d.returnedPaise), total: rupees(totals.valuePaise - totals.returnedPaise) },
+    );
   if (money) columns.push({ key: "received", header: "Received", numeric: true, sort: (d) => takenOn.get(d.date) ?? 0, cell: (d) => rupees(takenOn.get(d.date) ?? 0), total: rupees(money.income.receivedPaise) });
 
   const trendColumns: [string, string, (b: Bucket) => string | number][] = [
@@ -110,7 +116,7 @@ function Figures({ report, money }: { report: ReportSummary; money: MoneyReport 
   return (
     <div className="stagger space-y-3">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="Sales value" value={rupees(totals.valuePaise)} delta={change(totals.valuePaise, previous.valuePaise, rupees)} {...spark((b) => b.valuePaise, "Sales value")} />
+        <StatTile label="Sales value" value={rupees(totals.valuePaise)} delta={change(totals.valuePaise, previous.valuePaise, rupees)} hint={totals.returnedPaise ? `${rupees(totals.valuePaise - totals.returnedPaise)} after ${rupees(totals.returnedPaise)} of returns` : undefined} {...spark((b) => b.valuePaise, "Sales value")} />
         <StatTile label="Money received" value={money ? rupees(money.income.receivedPaise) : "—"} hint={money ? `${plural(money.income.count, "payment")} taken in the period` : "Loading"} />
         <StatTile label="Orders" value={count(totals.orders)} delta={change(totals.orders, previous.orders, count)} {...spark((b) => b.orders, "Orders")} />
         <StatTile label="Boxes" value={count(totals.boxes)} delta={change(totals.boxes, previous.boxes, count)} {...spark((b) => b.boxes, "Boxes")} />

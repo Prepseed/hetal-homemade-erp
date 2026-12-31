@@ -4,6 +4,7 @@ import { PackagePlus, Plus, ShoppingBag, Wheat } from "lucide-react";
 import { DISPLAY_UNIT, MATERIAL_KIND_LABELS, addDays, formatMoney, formatQty, todayIso, type Material, type MaterialKind, type MaterialList, type StockAction, type StockAlerts } from "@hetal/core";
 import { Button, Checkbox, EmptyState, Notice, SearchInput, SegmentedControl, StatusBadge, Switch, Tabs, cn, keyLabel, useContextMenu, useShortcuts } from "@hetal/ui";
 import { useApp, useCan, useQuery, useRemembered } from "../context";
+import { codeFirst } from "../parts/itemCode";
 import { longDate, plural } from "../parts/period";
 import { LoadError, Loading, Page } from "../parts/shared";
 import { StockAlertStrip, type AlertGroup } from "../parts/StockAlertStrip";
@@ -45,8 +46,10 @@ export function MaterialsScreen() {
   const { openMenu, menu } = useContextMenu();
 
   const words = search.trim().toLowerCase();
-  const rows = all.filter(
-    (m) => (tab === "all" || m.kind === tab) && (off === "show" || m.isActive) && (view === "all" || m.low) && (!words || `${m.name} ${m.supplierName} ${m.notes} ${m.hsn}`.toLowerCase().includes(words)),
+  const rows = codeFirst(
+    all.filter((m) => (tab === "all" || m.kind === tab) && (off === "show" || m.isActive) && (view === "all" || m.low) && (!words || `${m.code ?? ""} ${m.name} ${m.supplierName} ${m.notes} ${m.hsn}`.toLowerCase().includes(words))),
+    words,
+    (m) => m.code,
   );
   const cursor = useRowCursor(rows.map((m) => m.id));
   const current = rows.find((m) => m.id === cursor.id);
@@ -172,7 +175,7 @@ export function MaterialsScreen() {
           </Notice>
         ) : null}
         <div className="flex flex-wrap items-center gap-3">
-          <SearchInput className="w-full sm:w-64" delay={100} label="Search materials" placeholder="Name or supplier…" value={search} onChange={setSearch} />
+          <SearchInput className="w-full sm:w-64" delay={100} label="Search materials" placeholder="Code, name or supplier…" value={search} onChange={setSearch} />
           <SegmentedControl
             label="Show"
             value={view}
@@ -225,6 +228,7 @@ export function MaterialsScreen() {
                         onChange={(e) => pick(rows.map((m) => m.id), e.target.checked)}
                       />
                     </th>
+                    <th className="max-sm:hidden">Code</th>
                     <th>Material</th>
                     <th className="text-right">In stock</th>
                     <th>Warn below</th>
@@ -261,11 +265,13 @@ export function MaterialsScreen() {
                       <td onClick={(e) => e.stopPropagation()}>
                         <Checkbox aria-label={`Tick ${m.name}`} checked={picked.has(m.id)} onChange={(e) => pick([m.id], e.target.checked)} />
                       </td>
+                      <td className="whitespace-nowrap text-slate-600 tabular-nums max-sm:hidden">{m.code || <span className="text-slate-300">·</span>}</td>
                       <td className="min-w-36">
                         <button type="button" className="text-left font-semibold" onClick={() => setHistory(m.id)}>
                           {m.name}
                         </button>
                         <span className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                          {m.code ? <span className="tabular-nums sm:hidden">{m.code}</span> : null}
                           {tab === "all" ? <span>{MATERIAL_KIND_LABELS[m.kind]}</span> : null}
                           {m.notes ? <span className="line-clamp-1 max-w-48">{m.notes}</span> : null}
                           {m.isActive ? null : <StatusBadge tone="neutral">Off</StatusBadge>}
@@ -361,7 +367,7 @@ export function MaterialsScreen() {
       {sheet ? (
         <StockOpeningSheet
           title="Opening stock: materials"
-          items={all.filter((m) => m.isActive).map((m) => ({ kind: "material", itemId: m.id, name: m.name, group: MATERIAL_KIND_LABELS[m.kind], unit: m.unit, onHandQty: m.onHandQty }))}
+          items={all.filter((m) => m.isActive).map((m) => ({ kind: "material", itemId: m.id, code: m.code, name: m.name, group: MATERIAL_KIND_LABELS[m.kind], unit: m.unit, onHandQty: m.onHandQty }))}
           onClose={() => setSheet(false)}
           onSaved={query.reload}
         />

@@ -1,19 +1,22 @@
 /** One order: where it stands, the single next step, its money, delivery, price check and history. */
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Pencil, Plus, Printer } from "lucide-react";
+import { ArrowLeft, Pencil, Plus, Printer, Undo2 } from "lucide-react";
 import { errorMessage } from "@hetal/core/client";
-import { formatDay, formatMoney, relativeDay, type AvailabilityRow, type Catalogue, type InvoiceDoc, type OrderAction, type OrderDetail, type PaymentPromise, type Settings, timeLabel } from "@hetal/core";
-import { Button, Card, CardHeader, IconButton, Notice, PrintSheet, StatusBadge, useConfirm, useShortcuts, useToast } from "@hetal/ui";
+import { formatDay, formatMoney, relativeDay, type AvailabilityRow, type Catalogue, type InvoiceDoc, type OrderAction, type OrderDetail, type PaymentPromise, type SalesReturnable, type Settings, timeLabel } from "@hetal/core";
+import { Button, Card, CardHeader, IconButton, Notice, PrintSheet, StatusBadge, keyLabel, useConfirm, useShortcuts, useToast } from "@hetal/ui";
 import { useApp, useCan, useQuery } from "../context";
+import { BY_HAND_KEYS, PriceDialog } from "../parts/byHand";
 import { AssignDialog, DeliveredDialog, NotDeliveredDialog } from "../parts/DeliveryDialogs";
 import { OrderFilesCard } from "../parts/OrderFiles";
 import { PromiseDialog } from "../parts/PromiseDialog";
 import { OrderActionDialog, type ActionKind } from "../parts/actions";
 import { PortalCard } from "../parts/Compliance";
 import { InkSheet } from "../parts/Ink";
-import { InvoiceDocument, type InvoiceFormat } from "../parts/InvoiceDocument";
+import { InvoiceDocument, OrderPaper, PAPER_TITLES, type InvoiceFormat, type OrderPaperKind } from "../parts/InvoiceDocument";
 import { stockCover } from "../parts/LineEditor";
 import { Commitments, CustomerCard, DeliveryPanel, HistoryCard, ItemsTable, Payments, PriceCheckSection } from "../parts/orderSections";
+import { SalesReturnDialog } from "../parts/ReturnDialog";
+import { SalesNotes, useNotePrint } from "../parts/ReturnNotes";
 import { SalesOrderPrint } from "../parts/prints";
 import { Flags, LoadError, Loading, OrderBadge, Page, StageStrip, dueAtDoor } from "../parts/shared";
 
@@ -59,7 +62,8 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
   const [dialog, setDialog] = useState<Open | null>(null);
   /** The commitment dialog: a new one, or one being moved to another date. */
   const [promising, setPromising] = useState<{ promise?: PaymentPromise } | null>(null);
-  const [printing, setPrinting] = useState<"order" | { doc: InvoiceDoc; format: InvoiceFormat } | null>(null);
+  const [printing, setPrinting] = useState<"order" | { doc: InvoiceDoc; format: InvoiceFormat } | { doc: InvoiceDoc; paper: OrderPaperKind } | null>(null);
+  const [repricing, setRepricing] = useState(false);
   /** A counter bill is already paid for and taken: it has no packing or delivery to go through. */
   const counter = order.channel === "pos";
 
@@ -84,6 +88,15 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
   const printInvoice = async (format: InvoiceFormat) => {
     try {
       setPrinting({ doc: await client.get<InvoiceDoc>(`/api/orders/${order.id}/invoice`), format });
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  };
+
+  // Quotation, proforma or challan: worked out from the order as it stands.
+  const printPaper = async (paper: OrderPaperKind) => {
+    try {
+      setPrinting({ doc: await client.get<InvoiceDoc>(`/api/orders/${order.id}/paper`), paper });
     } catch (err) {
       toast.error(errorMessage(err));
     }
@@ -128,6 +141,13 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
   );
   const cover = stock.data ? stockCover(order.lines, stock.data.catalogue, stock.data.rows, order.requiredDate, order.status === "confirmed" ? order : undefined) : undefined;
 
+  // What can come back, once a billed order has left, and the credit notes already given.
+  const gone = order.status === "confirmed" && s.handover !== "pending" && Boolean(order.invoice);
+  const returns = useQuery(async () => (gone ? client.get<SalesReturnable>(`/api/orders/${order.id}/returns`) : null), [order.id, gone, order.paidPaise]);
+  const canReturn = gone && Boolean(returns.data) && !returns.data!.blocked && (can("billing") || (counter && can("pos")));
+  const [returning, setReturning] = useState(false);
+  const note = useNotePrint();
+
   let steps: Step[] = [];
   if (open && (order.status === "draft" || (order.status === "awaiting_approval" && !order.needsApproval)) && can("orders.confirm")) steps.push({ key: "c", label: "Confirm order", run: () => setDialog("confirm") });
   if (open && order.status === "on_hold" && can("orders.write")) steps.push({ key: "r", label: "Release hold", run: () => setDialog("release") });
@@ -148,6 +168,7 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
     steps.push({ key: "x", label: "Not delivered", run: () => setDialog("not-delivered") });
   }
   if (canPay && collects) steps.push(pay);
+  if (cancelled && order.paidPaise > 0 && can("billing")) steps.push({ key: "g", label: `Give back ${formatMoney(order.paidPaise)}`, run: () => setDialog("refund") });
   // A bill still waiting at the counter is finished there; a made one only needs printing.
   if (counter) steps = order.status === "draft" && can("pos") ? [{ key: "o", label: "Open the counter", run: () => nav.push("/counter") }] : [];
 
@@ -189,6 +210,14 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
   };
 
   const editable = open && !counter && can("orders.write");
+  /** An own price can be typed up to the invoice. */
+  const canPrice = open && !counter && !order.invoice && (can("billing") || can("pos"));
+  /** A contact or purchase order can turn up late, even after the goods have gone. */
+  const canDetails = !counter && !cancelled && can("orders.write");
+  /** Before the invoice there is a quotation, and once confirmed a proforma. */
+  const offer: OrderPaperKind | null = counter || cancelled || order.invoice ? null : order.status === "confirmed" ? "proforma" : "quotation";
+  /** Goes with the goods, so only a confirmed order has one. */
+  const challan = !counter && order.status === "confirmed";
 
   useShortcuts([
     ...steps.map((step) => ({ keys: step.key, label: step.label, group: "This order", bar: true, run: step.run })),
@@ -199,9 +228,14 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
     { keys: "alt+a", label: "Add item", group: "This order", bar: true, disabled: !editable, run: () => nav.push(`/orders/${order.ref}/edit?add=1`) },
     { keys: "e", label: "Edit", group: "This order", bar: true, disabled: !editable, run: () => nav.push(`/orders/${order.ref}/edit`) },
     { keys: "p", label: "Print order", group: "This order", bar: true, disabled: counter, run: print },
+    { keys: "q", label: offer ? PAPER_TITLES[offer] : "Quotation or proforma", group: "This order", bar: true, disabled: !offer, run: () => offer && void printPaper(offer) },
+    { keys: "shift+c", label: PAPER_TITLES.challan, group: "This order", bar: true, disabled: !challan, run: () => void printPaper("challan") },
     { keys: "ctrl+p", label: counter ? "Print receipt" : "Print order", group: "This order", disabled: counter && !order.invoice, run: counter ? () => void printInvoice("receipt") : print },
     { keys: "h", label: "Hold", group: "This order", disabled: !editable || order.status === "on_hold", run: () => setDialog("hold") },
     { keys: "s", label: "Substitute a sweet", group: "This order", disabled: !editable, run: () => setDialog("substitute") },
+    { keys: BY_HAND_KEYS.price, label: "Change prices", group: "This order", disabled: !canPrice, run: () => setRepricing(true) },
+    { keys: "u", label: "Contact, PO and payment date", group: "This order", disabled: !canDetails, run: () => setDialog("details") },
+    { keys: "t", label: "Return goods", group: "This order", bar: true, disabled: !canReturn, run: () => setReturning(true) },
     { keys: "esc", label: "Back to order book", group: "This order", bar: true, run: () => nav.push(`/orders?date=${order.requiredDate}`) },
   ]);
 
@@ -228,6 +262,16 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
               <Printer size={16} /> Sales Order (P)
             </Button>
           )}
+          {offer ? (
+            <Button variant="secondary" onClick={() => void printPaper(offer)}>
+              <Printer size={16} /> {offer === "proforma" ? "Proforma" : "Quotation"} (Q)
+            </Button>
+          ) : null}
+          {challan ? (
+            <Button variant="secondary" onClick={() => void printPaper("challan")}>
+              <Printer size={16} /> Challan (Shift+C)
+            </Button>
+          ) : null}
           {order.invoice ? (
             <>
               <Button variant={counter ? "primary" : "secondary"} onClick={() => void printInvoice("a4")}>
@@ -237,6 +281,11 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
                 <Printer size={16} /> Receipt (Shift+B)
               </Button>
             </>
+          ) : null}
+          {canReturn ? (
+            <Button variant="secondary" onClick={() => setReturning(true)}>
+              <Undo2 size={16} /> Return (T)
+            </Button>
           ) : null}
           {editable ? (
             <Button variant="secondary" onClick={() => nav.push(`/orders/${order.ref}/edit`)}>
@@ -283,6 +332,12 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
               ) : null
             }
           />
+          {returns.data?.notes.length ? (
+            <Card>
+              <CardHeader title="Returns" />
+              <SalesNotes notes={returns.data.notes} onPrint={(n) => void note.print("sales", n.id)} />
+            </Card>
+          ) : null}
           <Commitments
             promises={order.promises}
             action={
@@ -316,6 +371,11 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
             </div>
             {open && !counter ? (
               <div className="mt-4 flex flex-wrap gap-1 border-t border-border pt-3">
+                {canPrice ? (
+                  <Button size="sm" variant="ghost" title={keyLabel(BY_HAND_KEYS.price)} onClick={() => setRepricing(true)}>
+                    Change prices ({keyLabel(BY_HAND_KEYS.price)})
+                  </Button>
+                ) : null}
                 {live && s.packing === "done" && can("packing") ? (
                   <Button size="sm" variant="ghost" onClick={() => void act({ action: "pack", packed: false }, "Marked not packed")}>
                     Unpack
@@ -374,7 +434,7 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
 
           {order.invoice || order.portalCancel?.length ? <PortalCard orderId={order.id} changedKey={`${order.invoice?.invoiceNo ?? ""}|${order.portalCancel?.length ?? 0}`} onRemake={() => setDialog("reinvoice")} /> : null}
 
-          <CustomerCard order={order} link={can("customers")} />
+          <CustomerCard order={order} link={can("customers")} onDetails={canDetails ? () => setDialog("details") : undefined} />
         </aside>
       </div>
 
@@ -382,10 +442,30 @@ function Detail({ order, settings, wanted, onChange, onReload }: { order: OrderD
       {dialog === "delivered" ? <DeliveredDialog order={order} onClose={close} onDone={onChange} /> : null}
       {dialog === "not-delivered" ? <NotDeliveredDialog order={order} onClose={close} onDone={onChange} /> : null}
       {dialog && dialog !== "assign" && dialog !== "delivered" && dialog !== "not-delivered" ? <OrderActionDialog kind={dialog} order={order} onClose={close} onDone={onChange} /> : null}
+      {returning ? (
+        <SalesReturnDialog
+          orderRef={order.id}
+          orderNo={order.orderNo}
+          onClose={() => setReturning(false)}
+          onDone={(made) => {
+            onReload();
+            returns.reload();
+            void note.print("sales", made.id);
+          }}
+        />
+      ) : null}
+      {note.sheet}
       {promising ? <PromiseDialog order={order} promise={promising.promise} onClose={() => setPromising(null)} onDone={onReload} /> : null}
+      {repricing ? <PriceDialog order={order} onClose={() => setRepricing(false)} onSaved={onChange} /> : null}
       {printing ? (
-        <PrintSheet name={printing === "order" ? `Sales order ${order.orderNo}` : `Invoice ${printing.doc.invoiceNo}`} onDone={() => setPrinting(null)}>
-          {printing === "order" ? <SalesOrderPrint order={order} settings={settings} /> : <InvoiceDocument doc={printing.doc} format={printing.format} />}
+        <PrintSheet name={printing === "order" ? `Sales order ${order.orderNo}` : "paper" in printing ? `${PAPER_TITLES[printing.paper]} ${order.orderNo}` : `Invoice ${printing.doc.invoiceNo}`} onDone={() => setPrinting(null)}>
+          {printing === "order" ? (
+            <SalesOrderPrint order={order} settings={settings} />
+          ) : "paper" in printing ? (
+            <OrderPaper kind={printing.paper} doc={printing.doc} order={order} />
+          ) : (
+            <InvoiceDocument doc={printing.doc} format={printing.format} />
+          )}
         </PrintSheet>
       ) : null}
     </Page>

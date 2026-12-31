@@ -6,9 +6,9 @@ import { useApp, useQuery, type Query } from "../../context";
 import { useSteady } from "../ReportPeriod";
 import { LoadError } from "../shared";
 
-export function Fetched<T>({ path, range: { from, to }, topics, children }: { path: string; range: ReportQuery; topics: Topic[]; children: (report: T) => ReactNode }) {
+export function Fetched<T>({ path, range: { from, to }, params, topics, children }: { path: string; range: ReportQuery; params?: Record<string, string>; topics: Topic[]; children: (report: T) => ReactNode }) {
   const { client } = useApp();
-  const query = useQuery(() => client.get<T>(path, { from, to }), [path, from, to], topics);
+  const query = useQuery(() => client.get<T>(path, { from, to, ...params }), [path, from, to, JSON.stringify(params)], topics);
   const { data, stale } = useSteady(query as Query<T | null>, true);
   if (query.error && !data) return <LoadError message={query.error} onRetry={query.reload} />;
   if (!data) return <ReportSkeleton />;

@@ -5,12 +5,15 @@ import {
   GST_STATES,
   PAYMENT_CHANNEL_LABELS,
   PAYMENT_METHOD_LABELS,
+  PLATFORM_LABELS,
   TIME_ZONE,
   WALK_IN_PHONE,
   bookedListPrice,
   formatDateTime,
   formatDay,
   formatMoney,
+  freeValue,
+  hasOwnPrice,
   offerSavings,
   timeLabel,
   todayIso,
@@ -47,7 +50,7 @@ const Empty = ({ children }: { children: ReactNode }) => <p className="panel px-
 function Price({ was, now }: { was: number; now: number }) {
   return (
     <>
-      {was > now ? <s className="block text-xs text-slate-500">{formatMoney(was)}</s> : null}
+      {was && was !== now ? <s className="block text-xs text-slate-500">{formatMoney(was)}</s> : null}
       {formatMoney(now)}
     </>
   );
@@ -66,6 +69,7 @@ function Sum({ label, value, strong, tone }: { label: ReactNode; value: ReactNod
 
 export function ItemsTable({ order, cover }: { order: OrderDetail; cover?: ReadonlyMap<string, Cover> }) {
   const saved = offerSavings(order.lines);
+  const free = freeValue(order.lines);
   const balance = order.totalPaise - order.paidPaise;
   return (
     <div className="table-card">
@@ -89,7 +93,18 @@ export function ItemsTable({ order, cover }: { order: OrderDetail; cover?: Reado
                 <td className="break-words">
                   <span className="font-semibold">{l.title}</span>
                   {l.detail ? <span className="block text-xs text-slate-600">{l.detail}</span> : null}
-                  {l.offerName ? <span className="block text-xs font-semibold text-status-success-fg">Offer: {l.offerName}</span> : null}
+                  {l.offerName ? (
+                    <span className="block text-xs font-semibold text-status-success-fg">
+                      Offer: {l.offerName}
+                      {l.coupon ? ` (coupon ${l.coupon})` : ""}
+                    </span>
+                  ) : null}
+                  {l.complimentary ? (
+                    <span className="block">
+                      <StatusBadge tone="warning">Complimentary</StatusBadge>
+                    </span>
+                  ) : null}
+                  {hasOwnPrice(l) ? <span className="block text-xs font-semibold text-status-warning-fg">Own price{l.priceBy ? `, set by ${l.priceBy}` : ""}</span> : null}
                   {packing(l) ? <span className="block text-xs text-slate-500 md:hidden">{packing(l)}</span> : null}
                   <span className="block text-xs text-slate-500 sm:hidden">{formatMoney(l.unitPricePaise)} each</span>
                   {/* A special package is made to its note: it must not be missed. */}
@@ -112,17 +127,24 @@ export function ItemsTable({ order, cover }: { order: OrderDetail; cover?: Reado
         <dl className="ml-auto max-w-sm space-y-1 text-sm">
           <Sum label="Items" value={formatMoney(order.itemsTotalPaise)} />
           {saved > 0 ? <p className="text-right text-xs font-semibold text-status-success-fg">after {formatMoney(saved)} off in offers</p> : null}
+          {free ? (
+            <p className="text-right text-xs font-semibold break-words text-status-warning-fg">
+              {formatMoney(free)} complimentary, not charged{order.complimentaryReason ? `: ${order.complimentaryReason}` : ""}
+            </p>
+          ) : null}
           {order.discountPaise ? (
             <>
               <Sum label="Discount" value={`−${formatMoney(order.discountPaise)}`} tone="text-status-success-fg" />
               {order.discountReason ? <p className="text-right text-xs break-words text-slate-500">{order.discountReason}</p> : null}
             </>
           ) : null}
-          {order.deliveryFeePaise ? <Sum label="Local delivery" value={formatMoney(order.deliveryFeePaise)} /> : null}
+          {order.deliveryFeePaise ? <Sum label={order.extras?.platform ? "Parcel charge" : "Local delivery"} value={formatMoney(order.deliveryFeePaise)} /> : null}
           <div className="border-t border-border pt-1">
             <Sum strong label="Total" value={formatMoney(order.totalPaise)} />
           </div>
-          <Sum label="Paid" value={formatMoney(order.paidPaise)} />
+          {/* Money only: a credit note counts towards what is paid, but nothing came in for it. */}
+          <Sum label="Paid" value={formatMoney(order.paidPaise - (order.returnedPaise ?? 0))} />
+          {order.returnedPaise ? <Sum label="Returned (credit notes)" value={formatMoney(order.returnedPaise)} /> : null}
           {order.status !== "cancelled" ? (
             <Sum label={balance > 0 ? "Due" : "Balance"} value={balance > 0 ? formatMoney(balance) : "Paid in full"} tone={balance > 0 ? "font-semibold text-status-warning-fg" : "text-status-success-fg"} />
           ) : null}
@@ -134,8 +156,11 @@ export function ItemsTable({ order, cover }: { order: OrderDetail; cover?: Reado
 
 export function Payments({ order, action }: { order: OrderDetail; action?: ReactNode }) {
   const invoice = order.invoice ? `Invoice ${order.invoice.invoiceNo} · ` : "";
+  // Credit notes count towards what is paid, but no money came in for them.
+  const returned = order.returnedPaise ?? 0;
+  const credited = returned ? ` · ${formatMoney(returned)} returned` : "";
   return (
-    <Section title="Payments" hint={`${invoice}${formatMoney(order.paidPaise)} of ${formatMoney(order.totalPaise)} received`} action={action}>
+    <Section title="Payments" hint={`${invoice}${formatMoney(order.paidPaise - returned)} of ${formatMoney(order.totalPaise)} received${credited}`} action={action}>
       {order.payments.length ? (
         <div className="table-card">
           <table className="table-quiet">
@@ -160,6 +185,7 @@ export function Payments({ order, action }: { order: OrderDetail; action?: React
                     <td className="text-right font-semibold whitespace-nowrap tabular-nums">{formatMoney(p.amountPaise)}</td>
                     <td>
                       {PAYMENT_METHOD_LABELS[p.method]}
+                      {p.amountPaise < 0 ? " (handed back)" : ""}
                       {p.reference ? <span className="block text-xs break-all text-slate-500 lg:hidden">{p.reference}</span> : null}
                       <span className="block text-xs text-slate-500 sm:hidden">{collector}</span>
                     </td>
@@ -293,7 +319,7 @@ export function PriceCheckSection({ order }: { order: OrderDetail }) {
   const moved = checks.filter((c) => c.differs).length;
   const history = [...new Map(checks.flatMap((c) => c.history).map((row) => [row.id, row])).values()].sort((a, b) => b.at.localeCompare(a.at));
   return (
-    <Section title="Price check" hint={moved ? `${moved} of ${checks.length} items have a different list price today.` : "Today's list prices match what was booked."}>
+    <Section title="Price check" hint={moved ? `${moved} of ${checks.length} items have a different list price today.` : "No booked price is out of step with today's list."}>
       <div className="table-card">
         <table className="table-quiet">
           <thead>
@@ -309,7 +335,11 @@ export function PriceCheckSection({ order }: { order: OrderDetail }) {
           <tbody>
             {checks.map((c) => {
               const change = c.listNowPaise - c.listAtBookingPaise;
-              const verdict = c.differs ? (
+              const verdict = c.complimentary ? (
+                <StatusBadge tone="neutral">Complimentary</StatusBadge>
+              ) : c.ownPrice ? (
+                <StatusBadge tone="info">Own price</StatusBadge>
+              ) : c.differs ? (
                 <StatusBadge tone="warning">
                   {change > 0 ? "Up" : "Down"} {formatMoney(Math.abs(change))}
                 </StatusBadge>
@@ -403,9 +433,11 @@ export function DeliveryPanel({ order, actions }: { order: OrderDetail; actions?
   );
 }
 
-export function CustomerCard({ order, link }: { order: OrderDetail; link: boolean }) {
+export function CustomerCard({ order, link, onDetails }: { order: OrderDetail; link: boolean; /** Edit the delivery contact, purchase order and payment date. */ onDetails?: () => void }) {
   const walkIn = order.phone === WALK_IN_PHONE;
   const billing = order.billing?.type === "gst" ? order.billing : null;
+  const extras = order.extras;
+  const overdue = Boolean(extras?.paymentDueDate) && extras!.paymentDueDate < todayIso() && order.status !== "cancelled" && order.paidPaise < order.totalPaise;
   return (
     <Card>
       <CardHeader
@@ -427,6 +459,35 @@ export function CustomerCard({ order, link }: { order: OrderDetail; link: boolea
         }
       />
       {order.address ? <p className="text-sm break-words">{order.address}</p> : null}
+      {extras?.contactName || extras?.contactPhone ? (
+        <div className="mt-2 text-sm break-words">
+          <p className="text-xs font-semibold text-slate-500">Contact person</p>
+          <p>
+            {extras.contactName}
+            {extras.contactName && extras.contactPhone ? " · " : null}
+            {extras.contactPhone ? (
+              <a href={`tel:${extras.contactPhone}`} className="tabular-nums hover:underline">
+                {extras.contactPhone}
+              </a>
+            ) : null}
+          </p>
+        </div>
+      ) : null}
+      {extras?.poNumber || extras?.poDate ? (
+        <div className="mt-2 text-sm break-words">
+          <p className="text-xs font-semibold text-slate-500">Purchase order</p>
+          <p>{[extras.poNumber, extras.poDate ? formatDay(extras.poDate) : ""].filter(Boolean).join(" · ")}</p>
+        </div>
+      ) : null}
+      {extras?.paymentDueDate ? (
+        <div className="mt-2 text-sm">
+          <p className="text-xs font-semibold text-slate-500">Payment due</p>
+          <p className={cn(overdue && "font-semibold text-status-error-fg")}>
+            {formatDay(extras.paymentDueDate)}
+            {overdue ? " · overdue" : ""}
+          </p>
+        </div>
+      ) : null}
       {billing ? (
         <div className="mt-2 text-sm break-words">
           <p className="text-xs font-semibold text-slate-500">GST invoice to</p>
@@ -444,9 +505,19 @@ export function CustomerCard({ order, link }: { order: OrderDetail; link: boolea
           <p className="whitespace-pre-line">{order.notes}</p>
         </div>
       ) : null}
+      {order.extras?.platform ? (
+        <p className="mt-2 text-sm font-semibold break-all">
+          {PLATFORM_LABELS[order.extras.platform.platform]} order {order.extras.platform.orderId}
+        </p>
+      ) : null}
       <p className="mt-2 text-xs text-slate-500">
         {order.channel === "pos" ? "Billed" : "Booked"} by {order.createdBy} ({order.source}) on {formatDateTime(order.createdAt)}
       </p>
+      {onDetails ? (
+        <Button size="sm" variant="ghost" className="mt-1" onClick={onDetails}>
+          Contact, PO and payment date (U)
+        </Button>
+      ) : null}
     </Card>
   );
 }

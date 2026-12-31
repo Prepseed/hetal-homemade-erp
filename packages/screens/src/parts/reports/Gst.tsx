@@ -3,7 +3,7 @@
  * the purchase register. Cancelled invoices are listed but left out of every sum.
  */
 import { useState } from "react";
-import { GST_STATES, formatDay, formatMoney, type GstPurchase, type GstRateRow, type GstReport, type GstSale, type GstTax } from "@hetal/core";
+import { GST_STATES, formatDay, formatMoney, type GstNote, type GstPurchase, type GstRateRow, type GstReport, type GstSale, type GstTax, type InvoiceType } from "@hetal/core";
 import { ChartCard, Link, SegmentedControl, StatTile, StatusBadge, TrendChart, cn } from "@hetal/ui";
 import { useApp, useCan } from "../../context";
 import { compactRupees, groupByPeriod, partNote, plural, rupees, shortDate, sumOf } from "../period";
@@ -41,6 +41,40 @@ const rateColumns = <R extends GstRateRow>(rows: readonly R[]): Column<R>[] => [
   ...taxColumns(rows),
 ];
 
+/** Credit notes and debit notes read the same: what was corrected, whose it was and the tax it takes off. */
+function noteColumns(notes: readonly GstNote[], against: string, who: string, href?: (n: GstNote) => string): Column<GstNote>[] {
+  return [
+    { key: "no", header: "Note", sort: (n) => n.noteNo, cell: (n) => <span className="font-medium whitespace-nowrap">{n.noteNo}</span> },
+    { key: "date", header: "Date", sort: (n) => `${n.date}${n.noteNo}`, cell: (n) => <span className="whitespace-nowrap">{shortDate(n.date)}</span> },
+    {
+      key: "against",
+      header: against,
+      sort: (n) => n.againstNo,
+      cell: (n) =>
+        href ? (
+          <Link href={href(n)} className="whitespace-nowrap hover:underline">
+            {n.againstNo}
+          </Link>
+        ) : (
+          <span className="whitespace-nowrap">{n.againstNo}</span>
+        ),
+    },
+    {
+      key: "name",
+      header: who,
+      sort: (n) => n.name,
+      cell: (n) => (
+        <>
+          <span className="block">{n.name}</span>
+          <span className="block text-xs text-slate-500">{n.gstin || "No GSTIN"}</span>
+        </>
+      ),
+    },
+    ...taxColumns(notes),
+    { key: "total", header: "Total", numeric: true, sort: (n) => n.totalPaise, cell: (n) => <span className="font-medium">{formatMoney(n.totalPaise)}</span>, total: formatMoney(sumOf(notes, (n) => n.totalPaise)) },
+  ];
+}
+
 export function GstReportView({ report }: { report: GstReport }) {
   const { nav } = useApp();
   const can = useCan();
@@ -54,10 +88,14 @@ export function GstReportView({ report }: { report: GstReport }) {
   const total = sum(valid, (s) => s.totalPaise);
   const business = valid.filter((s) => s.type === "gst");
   const cash = valid.filter((s) => s.type === "cash");
+  // The tiles are net of the notes; the registers and the day-by-day figures are what was issued.
+  const credited = (pick: (n: GstNote) => number, type?: InvoiceType) => sumOf(sales.notes.filter((n) => !type || n.type === type), pick);
+  const debited = (pick: (n: GstNote) => number) => sumOf(purchases.notes, pick);
+  const lessNotes = sales.notes.length ? ` · less ${plural(sales.notes.length, "credit note")}` : "";
   const split = [
-    ["CGST", sum(valid, (s) => s.cgstPaise)],
-    ["SGST", sum(valid, (s) => s.sgstPaise)],
-    ["IGST", sum(valid, (s) => s.igstPaise)],
+    ["CGST", sum(valid, (s) => s.cgstPaise) - credited((n) => n.cgstPaise)],
+    ["SGST", sum(valid, (s) => s.sgstPaise) - credited((n) => n.sgstPaise)],
+    ["IGST", sum(valid, (s) => s.igstPaise) - credited((n) => n.igstPaise)],
   ] as const;
 
   const byDate = new Map<string, { date: string; invoices: number; taxablePaise: number; taxPaise: number; totalPaise: number }>();
@@ -89,11 +127,15 @@ export function GstReportView({ report }: { report: GstReport }) {
   return (
     <div className="stagger space-y-3">
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <StatTile label="Taxable sales" value={rupees(taxable)} hint={`${plural(valid.length, "invoice")}${voided ? ` · ${count(voided)} cancelled` : ""}`} />
-        <StatTile label="GST on sales" value={rupees(tax)} hint={split.filter(([, v]) => v).map(([name, v]) => `${name} ${rupees(v)}`).join(" · ") || "None"} />
-        <StatTile label="B2B invoiced" value={rupees(sum(business, (s) => s.totalPaise))} hint={`${plural(business.length, "invoice")} to businesses`} />
-        <StatTile label="Cash invoiced" value={rupees(sum(cash, (s) => s.totalPaise))} hint={plural(cash.length, "invoice")} />
-        <StatTile label="GST on purchases" value={rupees(sumOf(purchases.rows, (p) => p.taxPaise))} hint={`On ${rupees(sumOf(purchases.rows, (p) => p.taxablePaise))} of goods`} />
+        <StatTile label="Taxable sales" value={rupees(taxable - credited((n) => n.taxablePaise))} hint={`${plural(valid.length, "invoice")}${voided ? ` · ${count(voided)} cancelled` : ""}${lessNotes}`} />
+        <StatTile label="GST on sales" value={rupees(tax - credited((n) => n.taxPaise))} hint={split.filter(([, v]) => v).map(([name, v]) => `${name} ${rupees(v)}`).join(" · ") || "None"} />
+        <StatTile label="B2B invoiced" value={rupees(sum(business, (s) => s.totalPaise) - credited((n) => n.totalPaise, "gst"))} hint={`${plural(business.length, "invoice")} to businesses`} />
+        <StatTile label="Cash invoiced" value={rupees(sum(cash, (s) => s.totalPaise) - credited((n) => n.totalPaise, "cash"))} hint={plural(cash.length, "invoice")} />
+        <StatTile
+          label="GST on purchases"
+          value={rupees(sumOf(purchases.rows, (p) => p.taxPaise) - debited((n) => n.taxPaise))}
+          hint={`On ${rupees(sumOf(purchases.rows, (p) => p.taxablePaise) - debited((n) => n.taxablePaise))} of goods${purchases.notes.length ? ` · less ${plural(purchases.notes.length, "debit note")}` : ""}`}
+        />
       </div>
 
       <div className="grid grid-cols-1 gap-3 xl:grid-cols-3">
@@ -203,6 +245,18 @@ export function GstReportView({ report }: { report: GstReport }) {
         ]}
       />
 
+      {sales.notes.length ? (
+        <ReportTable
+          title="Credit notes"
+          noun="credit note"
+          rows={sales.notes}
+          rowKey={(n) => n.key}
+          sortedBy={{ key: "date", dir: "asc" }}
+          empty="Nothing came back in this period."
+          columns={noteColumns(sales.notes, "Invoice", "Customer", can("orders.view") ? (n) => `/orders/${n.ref}` : undefined)}
+        />
+      ) : null}
+
       <ReportTable
         title="Purchase register"
         noun="purchase"
@@ -246,6 +300,18 @@ export function GstReportView({ report }: { report: GstReport }) {
           { key: "total", header: "Total", numeric: true, sort: (p) => p.totalPaise, cell: (p) => <span className="font-medium">{formatMoney(p.totalPaise)}</span>, total: formatMoney(sumOf(purchases.rows, (p) => p.totalPaise)) },
         ]}
       />
+
+      {purchases.notes.length ? (
+        <ReportTable
+          title="Debit notes"
+          noun="debit note"
+          rows={purchases.notes}
+          rowKey={(n) => n.key}
+          sortedBy={{ key: "date", dir: "asc" }}
+          empty="Nothing was sent back in this period."
+          columns={noteColumns(purchases.notes, "Bill", "Supplier", can("purchase") ? (n) => `/purchases/${n.ref}` : undefined)}
+        />
+      ) : null}
 
       <ReportTable title="Purchases by HSN and rate" noun="line" rows={purchases.byRate} rowKey={(r) => `${r.hsn}|${r.gstRate}`} empty="Nothing was received in this period." columns={rateColumns(purchases.byRate)} />
 

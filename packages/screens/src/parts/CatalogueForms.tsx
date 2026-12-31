@@ -5,6 +5,7 @@ import { CATEGORIES, CATEGORY_LABELS, DISPLAY_UNIT, fromBase, stockUnit, toBase,
 import { Checkbox, Combobox, Field, Input, Textarea } from "@hetal/ui";
 import { useApp } from "../context";
 import { MoreDetails } from "./MoreDetails";
+import { codeText } from "./itemCode";
 import { PhotoField } from "./PhotoField";
 import { RecordModal, paise, rupees } from "./RecordModal";
 
@@ -33,6 +34,7 @@ export const newProduct: ProductForm = {
   gstRate: null,
   hsn: "",
   minStockQty: null,
+  code: "",
 };
 export const newBox: BoxForm = { name: "", pieces: 16, varietyCount: null, piecesPerVariety: null, allowedCategory: null, pricePaise: 0, isActive: true };
 
@@ -92,9 +94,12 @@ export function ProductModal({ product, onClose, onSaved }: { product: ProductFo
         <>
           <div className="flex flex-col gap-3 sm:flex-row">
             <PhotoField value={v.imageUrl} name={v.name} onChange={(imageUrl) => set({ imageUrl })} onBusy={setUploading} error={errors.imageUrl} />
-            <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-2">
+            <div className="grid min-w-0 flex-1 gap-3 sm:grid-cols-[minmax(0,1fr)_7rem_minmax(0,1fr)]">
               <Field label="Name" htmlFor="p-name" error={errors.name}>
                 <Input id="p-name" autoFocus value={v.name} onChange={(e) => set({ name: e.target.value })} />
+              </Field>
+              <Field label="Code" htmlFor="p-code" optional error={errors.code}>
+                <Input id="p-code" autoComplete="off" spellCheck={false} value={v.code ?? ""} onChange={(e) => set({ code: codeText(e.target.value) })} />
               </Field>
               <Field label="Category" htmlFor="p-cat">
                 <Combobox id="p-cat" searchPlaceholder="Search categories…" value={v.category} options={CATEGORY_OPTIONS} onChange={(value) => set({ category: value as Category })} />

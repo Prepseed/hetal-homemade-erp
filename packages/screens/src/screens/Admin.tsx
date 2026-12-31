@@ -1,10 +1,11 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
-import { Plus } from "lucide-react";
-import { GST_STATES, ROLES, ROLE_LABELS, THRESHOLD_NOTE, formatDateTime, gstinState, type Role, type Settings, type StaffUser } from "@hetal/core";
+import { FileSpreadsheet, Plus } from "lucide-react";
+import { GST_STATES, ROLES, ROLE_LABELS, THRESHOLD_NOTE, formatDateTime, formatWeight, gstinState, type Role, type Settings, type StaffUser } from "@hetal/core";
 import { ApiError, errorMessage } from "@hetal/core/client";
-import { Button, Card, Checkbox, Combobox, Field, Input, Notice, StatusBadge, Textarea, cn, enterAdvance, keyLabel, useShortcuts, useToast, PhoneInput } from "@hetal/ui";
-import { useApp, useQuery } from "../context";
+import { Button, Card, Checkbox, Combobox, Field, Input, Kbd, Notice, StatusBadge, Textarea, cn, enterAdvance, keyLabel, useShortcuts, useToast, PhoneInput } from "@hetal/ui";
+import { useApp, useCan, useQuery } from "../context";
 import { RecordModal, paise, rupees } from "../parts/RecordModal";
+import { parseWeight } from "../parts/counterState";
 import { LoadError, Loading, Page } from "../parts/shared";
 
 type UserForm = Omit<StaffUser, "id"> & { id?: string; password?: string; currentPassword?: string };
@@ -123,8 +124,11 @@ export function StaffScreen() {
 }
 
 export function SettingsScreen() {
-  const { client } = useApp();
+  const { client, nav } = useApp();
+  const canImport = useCan()("import");
   const query = useQuery(() => client.get<Settings>("/api/settings"), [], []);
+  const toImport = () => nav.push("/settings/import");
+  useShortcuts(canImport ? [{ keys: "i", label: "Import from Excel", group: "Settings", bar: true, run: toImport }] : []);
   if (query.error && !query.data) {
     return (
       <Page title="Settings">
@@ -132,7 +136,16 @@ export function SettingsScreen() {
       </Page>
     );
   }
-  return <Page title="Settings">{query.data ? <SettingsForm initial={query.data} /> : <Loading />}</Page>;
+  const actions = canImport ? (
+    <Button variant="secondary" onClick={toImport}>
+      <FileSpreadsheet size={16} /> Import from Excel <Kbd className="pointer-coarse:hidden">I</Kbd>
+    </Button>
+  ) : null;
+  return (
+    <Page title="Settings" actions={actions}>
+      {query.data ? <SettingsForm initial={query.data} /> : <Loading />}
+    </Page>
+  );
 }
 
 const TEXT: [keyof Settings, string][] = [
@@ -152,9 +165,65 @@ const NUMBERS: [keyof Settings, string, string][] = [
   ["gstRatePercent", "GST rate (%)", "Prices include GST"],
   ["mixed250MoreThanBoxes", "Mixed 250 g boxes: order must exceed", "boxes"],
   ["lateOrderDays", "Late if needed within (days)", "0 = only today, 1 = today or tomorrow"],
+  ["swiggyCommissionPct", "Swiggy commission (%)", "Kept by Swiggy from each order"],
+  ["zomatoCommissionPct", "Zomato commission (%)", "Kept by Zomato from each order"],
 ];
 
 const STATE_OPTIONS = Object.entries(GST_STATES).map(([code, name]) => ({ value: code, label: name, hint: code }));
+
+/** The weights offered as quick choices wherever something is sold by weight. */
+function PackSizes({ sizes, error, onChange }: { sizes: number[]; error?: string; onChange: (sizes: number[]) => void }) {
+  const [typed, setTyped] = useState("");
+  const [problem, setProblem] = useState("");
+
+  const add = () => {
+    const grams = parseWeight(typed);
+    if (!grams || grams < 10 || grams > 50_000) return setProblem("A weight from 10 g to 50 kg, such as 125 or 1.5 kg");
+    if (sizes.length >= 20 && !sizes.includes(grams)) return setProblem("At most 20 sizes");
+    onChange([...new Set([...sizes, grams])].sort((a, b) => a - b));
+    setTyped("");
+    setProblem("");
+  };
+
+  return (
+    <Field label="Usual pack sizes" htmlFor="pack-size" hint="Offered when something is sold by weight. Type one and press Enter." error={problem || error}>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {sizes.map((size) => (
+          <button
+            key={size}
+            type="button"
+            aria-label={`Remove ${formatWeight(size)}`}
+            title="Remove"
+            onClick={() => onChange(sizes.filter((other) => other !== size))}
+            className="flex items-center gap-1 rounded-full border border-border-control bg-surface px-2.5 py-1 text-xs tabular-nums hover:bg-brand-50 pointer-coarse:min-h-11"
+          >
+            {formatWeight(size)}
+            <span aria-hidden="true" className="text-slate-400">
+              ×
+            </span>
+          </button>
+        ))}
+        <Input
+          id="pack-size"
+          className="w-32"
+          placeholder="Add: 125"
+          value={typed}
+          onChange={(e) => {
+            setTyped(e.target.value);
+            setProblem("");
+          }}
+          onKeyDown={(e) => {
+            // Empty: Enter moves on to the next field, as everywhere in the form.
+            if (e.key !== "Enter" || e.ctrlKey || e.metaKey || !typed.trim()) return;
+            e.preventDefault();
+            e.stopPropagation();
+            add();
+          }}
+        />
+      </div>
+    </Field>
+  );
+}
 
 function SettingsForm({ initial }: { initial: Settings }) {
   const { client } = useApp();
@@ -204,6 +273,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
               <Combobox mode="type" id="stateCode" aria-label="State" value={values.stateCode} options={STATE_OPTIONS} onChange={(stateCode) => setValues({ ...values, stateCode })} />
             </Field>
           </div>
+          <PackSizes sizes={values.packSizes} error={fields.packSizes} onChange={(packSizes) => setValues({ ...values, packSizes })} />
         </section>
         <section className="space-y-3 max-xl:border-t max-xl:border-border max-xl:pt-3">
           <h2 className="text-base font-semibold">Charges, tax and order rules</h2>
@@ -213,7 +283,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
             </Field>
             {NUMBERS.map(([key, label, hint]) => (
               <Field key={key} label={label} htmlFor={key} hint={hint} error={fields[key]}>
-                <Input id={key} type="number" min={0} value={Number(values[key])} onChange={(e) => setValues({ ...values, [key]: Number(e.target.value) })} />
+                <Input id={key} type="number" min={0} step={key.endsWith("CommissionPct") ? "any" : 1} value={Number(values[key])} onChange={(e) => setValues({ ...values, [key]: Number(e.target.value) })} />
               </Field>
             ))}
             <Field label="Usual HSN code" htmlFor="defaultHsn" hint="For items with none of their own" error={fields.defaultHsn}>

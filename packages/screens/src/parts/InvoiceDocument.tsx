@@ -1,7 +1,13 @@
-/** A bill on paper: a full A4 invoice, or a narrow counter receipt. Everything on it comes from the invoice as it was issued. */
+/**
+ * A bill on paper: a full A4 invoice, or a narrow counter receipt. Everything on it comes from the invoice as it was issued,
+ * except the buyer's purchase order and the payment date, which are read from the order. The same page, unnumbered, is the
+ * quotation and the proforma; the delivery challan goes with the goods and carries no prices.
+ */
 import {
+  CREDIT_NOTE,
   GST_STATES,
   PAYMENT_METHOD_LABELS,
+  PLATFORM_LABELS,
   WALK_IN_NAME,
   WALK_IN_PHONE,
   formatDay,
@@ -9,10 +15,17 @@ import {
   todayIso,
   type BillLine,
   type InvoiceDoc,
+  type OrderDetail,
+  timeLabel,
   type PaymentMethod,
 } from "@hetal/core";
+import type { ReactNode } from "react";
 
 export type InvoiceFormat = "a4" | "receipt";
+/** A document handed to a customer before, or alongside, the invoice. */
+export type OrderPaperKind = "quotation" | "proforma" | "challan";
+
+export const PAPER_TITLES: Record<OrderPaperKind, string> = { quotation: "Quotation", proforma: "Proforma invoice", challan: "Delivery challan" };
 
 const ONES = [
   "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
@@ -52,27 +65,64 @@ const stamp = (value: string) => `${formatDay(value.slice(0, 10))}, ${value.slic
 /** A counter sale has a bill number (B-…), everything else an order number. */
 const soldAs = (no: string) => (no.startsWith("B-") ? "Bill" : "Order");
 const method = (value: string) => PAYMENT_METHOD_LABELS[value as PaymentMethod] ?? value;
+/** A credit note stands among the payments and is not money; a negative payment is money handed back. */
+const paidLabel = (p: { method: string; amountPaise: number }) => (p.method === CREDIT_NOTE ? "Credit note" : p.amountPaise < 0 ? `Refunded by ${method(p.method)}` : `Paid by ${method(p.method)}`);
 /** The walk-in customer is nobody in particular: their name and number are not printed. */
 const contact = (doc: InvoiceDoc) => ({
   name: doc.customerName === WALK_IN_NAME ? "" : doc.customerName,
   phone: doc.phone === WALK_IN_PHONE ? "" : doc.phone,
 });
 
+/** The shop's price, where less than it was charged: printed struck through beside what was. */
+const listAbove = (l: BillLine) => (l.listPaise && l.listPaise > l.ratePaise ? l.listPaise : 0);
+/** Nothing on the paper is charged for. */
+const allFree = (lines: BillLine[]) => lines.length > 0 && lines.every((l) => l.complimentary);
+
 export function InvoiceDocument({ doc, format }: { doc: InvoiceDoc; format: InvoiceFormat }) {
   return format === "receipt" ? <Receipt doc={doc} /> : <FullInvoice doc={doc} />;
+}
+
+/** `order` says when and where the goods are wanted; `doc` is the order's bill as it stands. */
+export function OrderPaper({ kind, doc, order }: { kind: OrderPaperKind; doc: InvoiceDoc; order: OrderDetail }) {
+  return kind === "challan" ? <Challan doc={doc} order={order} /> : <FullInvoice doc={doc} paper={{ kind, order }} />;
+}
+
+const needed = (order: OrderDetail) =>
+  `${order.fulfilment === "delivery" ? "Delivery" : "Pickup"}: ${[formatDay(order.requiredDate), order.requiredTime ? timeLabel(order.requiredTime) : ""].filter(Boolean).join(", ")}`;
+
+const purchaseOrder = (doc: InvoiceDoc) =>
+  [doc.extras?.poNumber ? `PO no. ${doc.extras.poNumber}` : "", doc.extras?.poDate ? `PO date ${formatDay(doc.extras.poDate)}` : ""].filter(Boolean).join(" · ");
+
+function Seller({ seller }: { seller: InvoiceDoc["seller"] }) {
+  return (
+    <div className="max-w-[60%]">
+      <h1 className="text-xl font-bold">{seller.name}</h1>
+      {seller.address ? <p>{seller.address}</p> : null}
+      {seller.phone ? <p>Phone: {seller.phone}</p> : null}
+      {seller.gstin ? (
+        <p>
+          GSTIN: <b>{seller.gstin}</b>
+        </p>
+      ) : null}
+      {state(seller.stateCode) ? <p>State: {state(seller.stateCode)}</p> : null}
+    </div>
+  );
 }
 
 const Cancelled = ({ at }: { at: string }) => (
   <p className="mt-2 border-4 border-black py-1 text-center text-lg font-bold">CANCELLED on {formatDay(todayIso(new Date(at)))}: not a valid invoice</p>
 );
 
-function FullInvoice({ doc }: { doc: InvoiceDoc }) {
+function FullInvoice({ doc, paper }: { doc: InvoiceDoc; paper?: { kind: "quotation" | "proforma"; order: OrderDetail } }) {
   const { seller, buyer, bill } = doc;
   const gst = buyer.type === "gst";
   const person = contact(doc);
   const lines = bill.delivery ? [...bill.lines, bill.delivery] : bill.lines;
   const discounted = bill.discountPaise > 0;
   const due = Math.max(0, bill.totalPaise - doc.paidPaise);
+  // Nothing is owed on a quotation that has had no advance.
+  const owed = due && !doc.voidedAt && (paper?.kind !== "quotation" || doc.paidPaise) ? due : 0;
+  const payBy = doc.extras?.paymentDueDate;
   const supply = buyer.stateCode || seller.stateCode;
   /** The tax columns: two halves within the state, one across states. */
   const taxes = bill.interState
@@ -85,26 +135,32 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
   return (
     <article className="text-[12px] leading-snug text-black">
       <header className="flex items-start justify-between gap-4 border-b-2 border-black pb-2">
-        <div className="max-w-[60%]">
-          <h1 className="text-xl font-bold">{seller.name}</h1>
-          {seller.address ? <p>{seller.address}</p> : null}
-          {seller.phone ? <p>Phone: {seller.phone}</p> : null}
-          {seller.gstin ? (
-            <p>
-              GSTIN: <b>{seller.gstin}</b>
-            </p>
-          ) : null}
-          {state(seller.stateCode) ? <p>State: {state(seller.stateCode)}</p> : null}
-        </div>
+        <Seller seller={seller} />
         <div className="text-right">
-          <p className="text-lg font-bold">{seller.gstin ? "TAX INVOICE" : "INVOICE"}</p>
+          <p className="text-lg font-bold">{paper ? PAPER_TITLES[paper.kind].toUpperCase() : seller.gstin ? "TAX INVOICE" : "INVOICE"}</p>
+          {allFree(lines) ? <p className="font-bold">COMPLIMENTARY</p> : null}
           <p>
-            No. <b>{doc.invoiceNo}</b>
+            No. <b>{paper ? doc.orderNo : doc.invoiceNo}</b>
           </p>
           <p>Date: {formatDay(todayIso(new Date(doc.at)))}</p>
-          <p>
-            {soldAs(doc.orderNo)}: {doc.orderNo}
-          </p>
+          {paper ? (
+            <p>{needed(paper.order)}</p>
+          ) : (
+            <p>
+              {soldAs(doc.orderNo)}: {doc.orderNo}
+            </p>
+          )}
+          {doc.platform ? (
+            <p>
+              {PLATFORM_LABELS[doc.platform.platform]} order: <b>{doc.platform.orderId}</b>
+            </p>
+          ) : null}
+          {purchaseOrder(doc) ? <p>{purchaseOrder(doc)}</p> : null}
+          {payBy && owed ? (
+            <p>
+              Payment due: <b>{formatDay(payBy)}</b>
+            </p>
+          ) : null}
         </div>
       </header>
 
@@ -164,7 +220,7 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
               Place of supply: <b>{state(supply)}</b>
             </p>
           ) : null}
-          {gst ? <p>Tax payable on reverse charge: No</p> : null}
+          {gst && !paper ? <p>Tax payable on reverse charge: No</p> : null}
         </div>
       </section>
 
@@ -196,7 +252,10 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
               </td>
               <td>{l.hsn}</td>
               <td className="num">{l.boxes}</td>
-              <td className="num">{formatMoney(l.ratePaise)}</td>
+              <td className="num">
+                {listAbove(l) ? <s className="block text-[10px]">{formatMoney(listAbove(l))}</s> : null}
+                {formatMoney(l.ratePaise)}
+              </td>
               {discounted ? <td className="num">{l.discountPaise ? formatMoney(l.discountPaise) : ""}</td> : null}
               <td className="num">{formatMoney(l.taxablePaise)}</td>
               {taxes.map((t) => (
@@ -237,11 +296,11 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
           {taxes.map((t) => (
             <Sum key={t.label} label={t.label} value={formatMoney(t.total)} />
           ))}
-          <Sum className="border-t-2 border-black text-base font-bold" label="Invoice total" value={formatMoney(bill.totalPaise)} />
+          <Sum className="border-t-2 border-black text-base font-bold" label={paper ? "Total" : "Invoice total"} value={formatMoney(bill.totalPaise)} />
           {doc.payments.map((p, i) => (
-            <Sum key={i} label={`Paid by ${method(p.method)}`} value={formatMoney(p.amountPaise)} />
+            <Sum key={i} label={paidLabel(p)} value={formatMoney(p.amountPaise)} />
           ))}
-          {due && !doc.voidedAt ? <Sum className="mt-1 border-2 border-black px-1 font-bold" label="Balance due" value={formatMoney(due)} /> : null}
+          {owed ? <Sum className="mt-1 border-2 border-black px-1 font-bold" label="Balance due" value={formatMoney(owed)} /> : null}
         </div>
       </div>
 
@@ -280,6 +339,7 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
         <div className="min-w-0 flex-1 text-[11px]">
           <p className="text-[10px] font-bold tracking-wide uppercase">Terms</p>
           <p className="whitespace-pre-line">{doc.terms || "Prices include GST."}</p>
+          {paper ? <p className="mt-1 font-bold">This is not a tax invoice.</p> : null}
           <p className="mt-2">Thank you: we serve joy.</p>
         </div>
         <div className="shrink-0 text-right">
@@ -291,7 +351,103 @@ function FullInvoice({ doc }: { doc: InvoiceDoc }) {
   );
 }
 
-const Sum = ({ label, value, className = "" }: { label: string; value: string; className?: string }) => (
+/** Goes with the goods: what is being handed over and to whom, for the receiver to sign. */
+function Challan({ doc, order }: { doc: InvoiceDoc; order: OrderDetail }) {
+  const { seller, buyer, bill } = doc;
+  const person = contact(doc);
+  const extras = order.extras;
+  const receiver = [extras?.contactName, extras?.contactPhone].filter(Boolean).join(" · ") || [person.name, person.phone].filter(Boolean).join(" · ");
+  const carrier = order.fulfilment === "delivery" ? [order.delivery?.person, order.delivery?.phone].filter(Boolean).join(" · ") : "";
+
+  return (
+    <article className="text-[12px] leading-snug text-black">
+      <header className="flex items-start justify-between gap-4 border-b-2 border-black pb-2">
+        <Seller seller={seller} />
+        <div className="text-right">
+          <p className="text-lg font-bold">DELIVERY CHALLAN</p>
+          <p>
+            No. <b>{doc.orderNo}</b>
+          </p>
+          <p>Date: {formatDay(todayIso(new Date(doc.at)))}</p>
+          <p>{needed(order)}</p>
+          {doc.invoiceNo ? <p>Invoice: {doc.invoiceNo}</p> : null}
+          {purchaseOrder(doc) ? <p>{purchaseOrder(doc)}</p> : null}
+        </div>
+      </header>
+
+      <section className="mt-2 flex items-start justify-between gap-6">
+        <div className="max-w-[55%]">
+          <p className="text-[10px] font-bold tracking-wide uppercase">{order.fulfilment === "delivery" ? "Deliver to" : "Hand over to"}</p>
+          <p className="text-sm font-bold">{buyer.type === "gst" ? buyer.company : order.customerName}</p>
+          {buyer.type === "gst" ? (
+            <p>
+              GSTIN: <b>{buyer.gstin}</b>
+            </p>
+          ) : null}
+          {order.address ? <p>{order.address}</p> : null}
+          {receiver ? <p>Contact: {receiver}</p> : null}
+        </div>
+        {carrier ? (
+          <div className="text-right">
+            <p className="text-[10px] font-bold tracking-wide uppercase">Carried by</p>
+            <p>{carrier}</p>
+          </div>
+        ) : null}
+      </section>
+
+      <table className="print-table mt-3" style={{ fontSize: 11 }}>
+        <thead>
+          <tr>
+            <th className="num">#</th>
+            <th>Item</th>
+            <th>HSN</th>
+            <th>Packing</th>
+            <th className="num">Qty</th>
+            <th>✓</th>
+          </tr>
+        </thead>
+        <tbody>
+          {order.lines.map((l, i) => (
+            <tr key={l.id}>
+              <td className="num">{i + 1}</td>
+              <td>
+                <b>{l.title}</b>
+                {l.detail ? <div className="text-[10px]">{l.detail}</div> : null}
+              </td>
+              {/* The bill's lines are the order's, in the same order. */}
+              <td>{bill.lines[i]?.hsn}</td>
+              <td>{[l.sleeve && "Sleeve", l.separateBag && "Separate bag", l.sticker && `Sticker: ${l.sticker}`].filter(Boolean).join(" · ")}</td>
+              <td className="num">{l.boxes}</td>
+              <td className="w-8" />
+            </tr>
+          ))}
+          <tr className="font-bold">
+            <td />
+            <td>Total</td>
+            <td />
+            <td />
+            <td className="num">{order.boxes}</td>
+            <td />
+          </tr>
+        </tbody>
+      </table>
+
+      <footer className="keep-together mt-10 flex items-end justify-between gap-6">
+        <div className="min-w-0 flex-1">
+          <p>Goods received in good condition.</p>
+          <p className="mt-8">Receiver's name and signature: ______________________</p>
+          <p className="mt-2 text-[11px] font-bold">This is not a tax invoice.</p>
+        </div>
+        <div className="shrink-0 text-right">
+          <p>For {seller.name}</p>
+          <p className="mt-10 border-t border-black pt-1">Authorised signatory</p>
+        </div>
+      </footer>
+    </article>
+  );
+}
+
+const Sum = ({ label, value, className = "" }: { label: ReactNode; value: string; className?: string }) => (
   <p className={`flex justify-between gap-3 tabular-nums ${className}`}>
     <span>{label}</span>
     <span>{value}</span>
@@ -317,11 +473,14 @@ function Receipt({ doc }: { doc: InvoiceDoc }) {
         {seller.phone ? <p>{seller.phone}</p> : null}
         {seller.gstin ? <p>GSTIN: {seller.gstin}</p> : null}
         <p className="mt-1 font-bold">{seller.gstin ? "TAX INVOICE" : "INVOICE"}</p>
+        {allFree(lines) ? <p className="font-bold">COMPLIMENTARY</p> : null}
       </header>
       {doc.voidedAt ? <Cancelled at={doc.voidedAt} /> : null}
       <div className={rule} />
       <Sum label={doc.invoiceNo} value={formatDay(todayIso(new Date(doc.at)))} />
       <Sum label={`${soldAs(doc.orderNo)} ${doc.orderNo}`} value={gst ? "GST invoice" : "Cash customer"} />
+      {doc.platform ? <p className="font-bold break-all">{PLATFORM_LABELS[doc.platform.platform]} order {doc.platform.orderId}</p> : null}
+      {purchaseOrder(doc) ? <p>{purchaseOrder(doc)}</p> : null}
       {gst ? (
         <>
           <p className="font-bold">{buyer.company}</p>
@@ -337,16 +496,24 @@ function Receipt({ doc }: { doc: InvoiceDoc }) {
         <div key={i} className="keep-together mb-1">
           <p className="font-bold">{l.title}</p>
           {l.detail ? <p className="text-[10px]">{l.detail}</p> : null}
-          <Sum label={`${l.boxes} × ${formatMoney(l.ratePaise)}`} value={formatMoney(l.amountPaise)} />
+          <Sum
+            label={
+              <>
+                {l.boxes} × {listAbove(l) ? <s>{formatMoney(listAbove(l))}</s> : null} {formatMoney(l.ratePaise)}
+              </>
+            }
+            value={l.complimentary ? "Complimentary" : formatMoney(l.amountPaise)}
+          />
         </div>
       ))}
       <div className={rule} />
       {bill.discountPaise ? <Sum label="Discount" value={`−${formatMoney(bill.discountPaise)}`} /> : null}
       <Sum className="text-sm font-bold" label="TOTAL" value={formatMoney(bill.totalPaise)} />
       {doc.payments.map((p, i) => (
-        <Sum key={i} label={`Paid by ${method(p.method)}`} value={formatMoney(p.amountPaise)} />
+        <Sum key={i} label={paidLabel(p)} value={formatMoney(p.amountPaise)} />
       ))}
       {due && !doc.voidedAt ? <Sum className="font-bold" label="Balance due" value={formatMoney(due)} /> : null}
+      {due && !doc.voidedAt && doc.extras?.paymentDueDate ? <Sum label="Payment due" value={formatDay(doc.extras.paymentDueDate)} /> : null}
       <div className={rule} />
       <p className="font-bold">GST included in the total</p>
       {bill.summary.map((row) => (

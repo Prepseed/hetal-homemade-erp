@@ -1,5 +1,5 @@
-/** What was taken off the list price: offers, and one-off discounts on single orders. */
-import { formatDay, type ManualDiscountRow, type MoneyReport } from "@hetal/core";
+/** What was not charged at list price: offers, one-off discounts, items given free and prices typed at billing. */
+import { formatDay, type GivenAway, type ManualDiscountRow, type MoneyReport } from "@hetal/core";
 import { BarList, Card, CardHeader, ChartCard, DonutChart, Link, Skeleton, StatTile, TrendChart, cn } from "@hetal/ui";
 import { useApp, useCan, useQuery } from "../../context";
 import { compactRupees, groupByPeriod, partNote, plural, rupees, sumOf } from "../period";
@@ -29,10 +29,14 @@ export function Discounts({ report }: { report: MoneyReport }) {
   const bridge = [
     ["At list price", rupees(sales.grossPaise)],
     ["Less offers", `− ${rupees(sales.offerDiscountPaise)}`],
+    // Prices typed at billing: below the list price as a rule, above it now and then.
+    ...(sales.ownPriceDiscountPaise
+      ? [[sales.ownPriceDiscountPaise > 0 ? "Less own prices" : "Plus own prices", `${sales.ownPriceDiscountPaise > 0 ? "−" : "+"} ${rupees(Math.abs(sales.ownPriceDiscountPaise))}`] as const]
+      : []),
     ["Less one-off discounts", `− ${rupees(sales.manualDiscountPaise)}`],
     ["Plus delivery fees", `+ ${rupees(sales.deliveryFeePaise)}`],
     ["Charged", rupees(sales.netPaise)],
-  ] as const;
+  ] as readonly (readonly [string, string])[];
 
   return (
     <div className="stagger space-y-3">
@@ -112,6 +116,7 @@ export function Discounts({ report }: { report: MoneyReport }) {
       />
 
       {can("discounts") ? <OneOff from={report.from} to={report.to} /> : null}
+      {can("discounts") ? <ByHand from={report.from} to={report.to} /> : null}
 
       <ReportTable
         title="Day by day"
@@ -127,6 +132,60 @@ export function Discounts({ report }: { report: MoneyReport }) {
         ]}
       />
     </div>
+  );
+}
+
+/** What went out free, and what was sold at a price typed for it. Neither is in the discount figures above. */
+function ByHand({ from, to }: { from: string; to: string }) {
+  const { client, nav } = useApp();
+  const query = useQuery(() => client.get<GivenAway>("/api/offers/given", { from, to }), [from, to]);
+  if (query.error && !query.data) return <LoadError message={query.error} onRetry={query.reload} />;
+  const data = query.data;
+  if (!data) return <Skeleton className="h-40 w-full" />;
+  const orderCell = (r: { orderRef: string; orderNo: string }) => (
+    <Link href={`/orders/${r.orderRef}`} className="font-semibold whitespace-nowrap hover:underline">
+      {r.orderNo}
+    </Link>
+  );
+  return (
+    <>
+      <ReportTable
+        title="Given free"
+        noun="order"
+        rows={data.free}
+        rowKey={(r) => r.orderRef}
+        onOpen={(r) => nav.push(`/orders/${r.orderRef}`)}
+        sortedBy={{ key: "date", dir: "asc" }}
+        empty="Nothing was given free in this period."
+        columns={[
+          { key: "order", header: "Order", sort: (r) => r.orderNo, cell: orderCell },
+          { key: "date", header: "Date", from: "sm", sort: (r) => r.date, cell: (r) => <span className="whitespace-nowrap">{formatDay(r.date)}</span> },
+          { key: "customer", header: "Customer", sort: (r) => r.customerName, cell: (r) => r.customerName },
+          { key: "items", header: "Given free", cell: (r) => <span className="block min-w-44">{r.whole ? "Whole bill: " : ""}{r.items}</span> },
+          { key: "value", header: "At list price", numeric: true, sort: (r) => r.listPaise, cell: (r) => rupees(r.listPaise), total: rupees(sumOf(data.free, (r) => r.listPaise)) },
+          { key: "reason", header: "Reason", cell: (r) => <span className="block min-w-44">{r.reason || "—"}</span> },
+          { key: "by", header: "Given by", from: "md", sort: (r) => r.by, cell: (r) => r.by },
+        ]}
+      />
+      <ReportTable
+        title="Own prices"
+        noun="line"
+        rows={data.ownPrices}
+        rowKey={(r) => r.key}
+        onOpen={(r) => nav.push(`/orders/${r.orderRef}`)}
+        sortedBy={{ key: "date", dir: "asc" }}
+        empty="No price was typed by hand in this period."
+        columns={[
+          { key: "order", header: "Order", sort: (r) => r.orderNo, cell: orderCell },
+          { key: "date", header: "Date", from: "sm", sort: (r) => r.date, cell: (r) => <span className="whitespace-nowrap">{formatDay(r.date)}</span> },
+          { key: "item", header: "Item", sort: (r) => r.item, cell: (r) => <span className="block min-w-40">{r.boxes} × {r.item}</span> },
+          { key: "list", header: "List each", numeric: true, from: "sm", sort: (r) => r.listPaise, cell: (r) => rupees(r.listPaise) },
+          { key: "price", header: "Charged each", numeric: true, sort: (r) => r.pricePaise, cell: (r) => rupees(r.pricePaise) },
+          { key: "saved", header: "Below list", numeric: true, sort: (r) => r.savedPaise, cell: (r) => rupees(r.savedPaise), total: rupees(sumOf(data.ownPrices, (r) => r.savedPaise)) },
+          { key: "by", header: "Set by", from: "md", sort: (r) => r.by, cell: (r) => r.by },
+        ]}
+      />
+    </>
   );
 }
 

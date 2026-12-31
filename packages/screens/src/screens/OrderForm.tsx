@@ -7,9 +7,11 @@ import { ApiError, errorMessage } from "@hetal/core/client";
 import { PenLine } from "lucide-react";
 import {
   GST_STATES,
+  NO_ORDER_EXTRAS,
   buildSheetTotals,
   formatMoney,
   formatWeight,
+  freeValue,
   gstinState,
   hasInk,
   inkedPages,
@@ -21,6 +23,7 @@ import {
   todayIso,
   totalBoxes,
   validateLines,
+  whollyFree,
   type AvailabilityRow,
   type Catalogue,
   type Customer,
@@ -28,17 +31,20 @@ import {
   type InkPage,
   type InvoiceBuyer,
   type OrderDetail,
+  type OrderExtras,
   type OrderLine,
   type OrderSource,
   type Settings,
   portalWarning,
 } from "@hetal/core";
-import { Button, Card, Combobox, DateInput, Field, Input, Notice, Picker, SegmentedControl, Textarea, enterAdvance, parseTypedTime, useConfirm, useShortcuts, useToast, type ComboboxOption, PhoneInput, keyLabel } from "@hetal/ui";
+import { Button, Card, Checkbox, Combobox, DateInput, Field, Input, Notice, Picker, SegmentedControl, Textarea, enterAdvance, parseTypedTime, useConfirm, useShortcuts, useToast, type ComboboxOption, PhoneInput, keyLabel, Kbd } from "@hetal/ui";
 import { useApp, useCan, useQuery } from "../context";
 import { hasContent, newDraftId, unfinished } from "../drafts";
+import { BY_HAND_KEYS, CouponBox, FreeReason, LineKeys, openCoupons } from "../parts/byHand";
 import { InkSheet } from "../parts/Ink";
 import { Letterpad } from "../parts/Letterpad";
 import { LineEditor, emptyLine, stockCover } from "../parts/LineEditor";
+import { MoreDetails } from "../parts/MoreDetails";
 import { NewOrderFiles, type PendingFile } from "../parts/OrderFiles";
 import { keepWithOrder } from "../parts/upload";
 import { LoadError, Loading, Page, Warning } from "../parts/shared";
@@ -55,9 +61,15 @@ export interface FormValues {
   lines: OrderLine[];
   /** A business to bill; null or left out: a cash customer. */
   billing?: InvoiceBuyer | null;
+  /** Contact person, the buyer's purchase order and the payment date. */
+  extras?: OrderExtras;
   /** A one-off discount on this order; offers are worked out from the lines and are not part of it. */
   discountPaise: number;
   discountReason: string;
+  /** The coupon code typed for this order. */
+  coupon?: string;
+  /** Why something on it is given free. */
+  complimentaryReason?: string;
   /** Pages written by hand, and the saved page they came from when one is being typed up. */
   written?: InkPage[];
   writtenRef?: string;
@@ -76,14 +88,23 @@ const fromOrder = (o: OrderDetail): FormValues => ({
   fulfilment: o.fulfilment,
   address: o.address,
   notes: o.notes,
-  lines: o.lines.map(({ unitPricePaise: _p, listPricePaise: _l, offerId: _o, offerName: _n, title: _t, detail: _d, ...line }) => line),
+  lines: o.lines.map(({ unitPricePaise: _p, listPricePaise: _l, offerId: _o, offerName: _n, coupon: _c, priceBy: _b, title: _t, detail: _d, ...line }) => line),
+  coupon: o.lines.find((l) => l.coupon)?.coupon ?? "",
+  complimentaryReason: o.complimentaryReason ?? "",
   billing: o.billing?.type === "gst" ? o.billing : null,
+  extras: { ...NO_ORDER_EXTRAS, ...o.extras },
   discountPaise: o.discountPaise,
   discountReason: o.discountReason,
 });
 
-/** What is sent: a reason without a discount is not kept, and files go separately, once there is an order to keep them with. */
-const bodyOf = ({ files: _files, ...v }: FormValues): FormValues => ({ ...v, billing: v.billing ?? null, discountReason: v.discountPaise ? v.discountReason : "", written: v.written && inkedPages(v.written) });
+/** What is sent: a reason without a discount (or without anything free) is not kept, and files go separately, once there is an order to keep them with. */
+const bodyOf = ({ files: _files, ...v }: FormValues): FormValues => ({
+  ...v,
+  billing: v.billing ?? null,
+  discountReason: v.discountPaise ? v.discountReason : "",
+  complimentaryReason: v.lines.some((l) => l.complimentary) ? (v.complimentaryReason ?? "").trim() : "",
+  written: v.written && inkedPages(v.written),
+});
 
 const blankBilling: InvoiceBuyer = { type: "gst", name: "", company: "", gstin: "", address: "", stateCode: "" };
 
@@ -204,6 +225,8 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
     setValues((v) => (!v.billing || JSON.stringify(v.billing) === previous ? { ...v, billing: found } : v));
   };
   const setBilling = (patch: Partial<InvoiceBuyer>) => setValues((v) => ({ ...v, billing: { ...(v.billing ?? blankBilling), ...patch } }));
+  const extras = values.extras ?? NO_ORDER_EXTRAS;
+  const setExtras = (patch: Partial<OrderExtras>) => setValues((v) => ({ ...v, extras: { ...NO_ORDER_EXTRAS, ...v.extras, ...patch } }));
   const keepable = !order && hasContent(values);
 
   useEffect(() => {
@@ -261,11 +284,18 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
   const confirmedAlready = order && order.status === "confirmed" ? order : undefined;
   const cover = stock.data ? stockCover(complete, catalogue, stock.data, values.requiredDate, confirmedAlready) : undefined;
   const issues = useMemo(() => validateLines(values.lines, catalogue, settings), [values.lines, catalogue, settings]);
-  const priced = useMemo(() => priceLines(complete, catalogue, order?.lines), [complete, catalogue, order]);
+  const coupon = values.coupon ?? "";
+  const priced = useMemo(() => priceLines(complete, catalogue, order?.lines, coupon), [complete, catalogue, order, coupon]);
+  /** Those who bill may type a price or give something free. */
+  const biller = can("billing") || can("pos");
+  const anyFree = values.lines.some((l) => l.complimentary);
+  const allFree = anyFree && values.lines.every((l) => l.complimentary);
+  const freeAll = (free: boolean) => set({ lines: values.lines.map((l) => (free ? { ...l, complimentary: true, ownPricePaise: null } : { ...l, complimentary: false })) });
   const items = itemsTotal(priced);
   const saved = offerSavings(priced);
   const offers = [...new Set(priced.flatMap((l) => (l.offerName ? [l.offerName] : [])))].join(", ");
-  const fee = values.fulfilment === "delivery" ? settings.deliveryFeePaise : 0;
+  // Nothing charged for the goods, nothing charged to bring them.
+  const fee = values.fulfilment === "delivery" && !whollyFree(priced) ? settings.deliveryFeePaise : 0;
   const total = Math.max(0, items - values.discountPaise) + fee;
   const kitchen = useMemo(() => buildSheetTotals([{ lines: complete }], catalogue), [complete, catalogue]);
   const late = Boolean(values.requiredDate) && isLateRequest(values.requiredDate, today, settings.lateOrderDays);
@@ -291,10 +321,12 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
         // Stays on screen until dismissed: missing it would leave the order without its files.
         await keepWithOrder(client, saved.ref, files.map((f) => f.upload)).catch((err) => toast.error(`${saved.orderNo} is saved, but its files were not: ${errorMessage(err)} Add them on the order's page.`, { duration: 0 }));
       }
+      // A change to the billing, contact, purchase order or payment date is saved without a new revision.
+      const edited = JSON.stringify(latest.current) !== initial.current;
       initial.current = JSON.stringify(latest.current);
       finished.current = true;
       unfinished.drop(key);
-      toast.success(order ? (saved.revision > order.revision ? `${saved.orderNo} amended (revision ${saved.revision})` : "Nothing changed") : `${saved.orderNo} saved as draft`);
+      toast.success(order ? (saved.revision > order.revision ? `${saved.orderNo} amended (revision ${saved.revision})` : edited ? `${saved.orderNo} saved` : "Nothing changed") : `${saved.orderNo} saved as draft`);
       nav.replace(`/orders/${saved.ref}${andConfirm && saved.status !== "confirmed" ? "?do=confirm" : ""}`);
     } catch (err) {
       setError(errorMessage(err));
@@ -353,6 +385,8 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
     { keys: "ctrl+s", label: order ? "Save changes" : "Save draft", group: "Order form", bar: true, disabled: busy, run: () => void save(false) },
     { keys: "ctrl+enter", label: "Save and confirm", group: "Order form", bar: order?.status !== "confirmed", disabled: busy, run: () => void save(true) },
     { keys: "esc", label: "Back", group: "Order form", bar: true, run: () => void leave() },
+    { keys: BY_HAND_KEYS.allFree, label: "Whole order free", group: "Order form", disabled: !biller, run: () => freeAll(!allFree) },
+    { keys: BY_HAND_KEYS.coupon, label: "Coupon code", group: "Order form", run: () => openCoupons(form.current ?? document) },
   ]);
 
   return (
@@ -513,6 +547,27 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
                 </Field>
               </div>
             ) : null}
+            <div className="mt-2">
+              <MoreDetails startOpen={Object.values(extras).some(Boolean)} forceOpen={Object.keys(fields).some((k) => k.startsWith("extras."))}>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label="Contact person" htmlFor="contact-name" optional error={fields["extras.contactName"]} hint="Who receives it, if not the customer">
+                    <Input id="contact-name" maxLength={80} value={extras.contactName} invalid={Boolean(fields["extras.contactName"])} onChange={(e) => setExtras({ contactName: e.target.value })} />
+                  </Field>
+                  <Field label="Contact number" htmlFor="contact-phone" optional error={fields["extras.contactPhone"]}>
+                    <PhoneInput id="contact-phone" value={extras.contactPhone} invalid={Boolean(fields["extras.contactPhone"])} onChange={(contactPhone) => setExtras({ contactPhone })} />
+                  </Field>
+                  <Field label="Payment due" optional error={fields["extras.paymentDueDate"]}>
+                    <DateInput aria-label="Payment due" value={extras.paymentDueDate} onChange={(paymentDueDate) => setExtras({ paymentDueDate })} />
+                  </Field>
+                  <Field label="PO number" htmlFor="po-number" optional error={fields["extras.poNumber"]} hint="The buyer's purchase order">
+                    <Input id="po-number" maxLength={40} value={extras.poNumber} invalid={Boolean(fields["extras.poNumber"])} onChange={(e) => setExtras({ poNumber: e.target.value })} />
+                  </Field>
+                  <Field label="PO date" optional error={fields["extras.poDate"]}>
+                    <DateInput aria-label="PO date" value={extras.poDate} onChange={(poDate) => setExtras({ poDate })} />
+                  </Field>
+                </div>
+              </MoreDetails>
+            </div>
             {late ? (
               <div className="mt-2">
                 <Warning>Late request: production and management must approve before it is confirmed.</Warning>
@@ -520,7 +575,7 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
             ) : null}
           </Card>
 
-          <LineEditor lines={values.lines} onChange={(lines) => set({ lines })} catalogue={catalogue} issues={shownIssues} startAdding={startAdding} previous={order?.lines} bulk cover={cover} />
+          <LineEditor lines={values.lines} onChange={(lines) => set({ lines })} catalogue={catalogue} issues={shownIssues} startAdding={startAdding} previous={order?.lines} bulk cover={cover} byHand={biller} coupon={coupon} />
 
           <Card>
             <Field label="Notes for this order" htmlFor="notes" optional hint="Printed on the Sales Order. A note for one item goes on that item.">
@@ -566,6 +621,12 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
                   {values.discountReason ? <p className="text-xs break-words text-slate-500">{values.discountReason}</p> : null}
                 </div>
               ) : null}
+              {freeValue(priced) ? (
+                <div className="flex justify-between gap-2 text-status-warning-fg">
+                  <dt>Complimentary</dt>
+                  <dd className="tabular-nums">{formatMoney(freeValue(priced))} not charged</dd>
+                </div>
+              ) : null}
               {fee ? (
                 <div className="flex justify-between">
                   <dt>Delivery</dt>
@@ -577,6 +638,19 @@ function Form({ catalogue, settings, order, draftId }: { catalogue: Catalogue; s
                 <dd className="tabular-nums">{formatMoney(total)}</dd>
               </div>
             </dl>
+            <div className="mt-3 space-y-2 border-t border-border pt-3">
+              <CouponBox coupon={coupon} lines={priced} catalogue={catalogue} onChange={(code) => set({ coupon: code })} />
+              {fields.coupon ? <Warning>{fields.coupon}</Warning> : null}
+              {biller ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Checkbox data-free-all label="Whole order complimentary" checked={allFree} onChange={(e) => freeAll(e.target.checked)} />
+                  <Kbd className="pointer-coarse:hidden">{keyLabel(BY_HAND_KEYS.allFree)}</Kbd>
+                </div>
+              ) : null}
+              {anyFree && biller ? <FreeReason value={values.complimentaryReason ?? ""} error={fields.complimentaryReason} onChange={(complimentaryReason) => set({ complimentaryReason })} /> : null}
+              {anyFree && !biller && values.complimentaryReason ? <p className="text-xs break-words text-slate-500">{values.complimentaryReason}</p> : null}
+              {biller ? <LineKeys /> : null}
+            </div>
             {can("discounts") ? (
               <div className="mt-3 space-y-2 border-t border-border pt-3">
                 <Field label="One-off discount (₹)" htmlFor="discount" optional error={fields.discountPaise}>

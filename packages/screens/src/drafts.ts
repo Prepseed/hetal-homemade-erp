@@ -65,5 +65,5 @@ export function useUnfinished(userId: string | undefined): Unfinished[] {
 
 /** Whether anything worth keeping has been typed (switching pickup / delivery alone is not). */
 export const hasContent = (v: FormValues): boolean =>
-  Boolean(v.phone.trim() || v.customerName.trim() || v.requiredDate || v.requiredTime || v.address.trim() || v.notes.trim() || v.discountPaise || v.files?.length || (!v.writtenRef && hasInk(v.written))) ||
+  Boolean(v.phone.trim() || v.customerName.trim() || v.requiredDate || v.requiredTime || v.address.trim() || v.notes.trim() || Object.values(v.extras ?? {}).some(Boolean) || v.discountPaise || v.files?.length || (!v.writtenRef && hasInk(v.written))) ||
   v.lines.some((l) => l.productId || l.boxTypeId || l.note || l.sticker || l.varieties.some((x) => x.productId));

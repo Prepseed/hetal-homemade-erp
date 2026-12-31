@@ -91,6 +91,7 @@ export function PortalSection({ from, to }: { from: string; to: string }) {
         <Link href={`/orders/${r.ref}`} className="font-medium whitespace-nowrap hover:underline">
           {r.invoiceNo}
         </Link>
+        {r.against ? <span className="block text-xs whitespace-nowrap text-slate-600">Credit note against {r.against}</span> : null}
         <span className="flex flex-wrap items-center gap-x-1.5 text-xs whitespace-nowrap text-slate-500">
           {r.orderNo}
           {/* An element of its own, so the gap falls between it and the number. */}
@@ -182,7 +183,7 @@ export function PortalSection({ from, to }: { from: string; to: string }) {
         <ReportTable
           key={only}
           title="Waiting for the portals"
-          noun="invoice"
+          noun="document"
           rows={waiting}
           rowKey={(r) => r.invoiceId}
           onOpen={open}
@@ -222,7 +223,7 @@ export function PortalSection({ from, to }: { from: string; to: string }) {
           ]}
         />
       ) : (
-        <p className="panel px-4 py-3 text-center text-sm text-slate-600">No invoice of this period is waiting for a portal.</p>
+        <p className="panel px-4 py-3 text-center text-sm text-slate-600">No invoice or credit note of this period is waiting for a portal.</p>
       )}
     </div>
   );

@@ -1,6 +1,6 @@
 /** One purchase: what was ordered and what has arrived, the stock it put in, what is paid, and its history. */
 import { useEffect, useState } from "react";
-import { Copy, IndianRupee, PackageCheck, Pencil, Receipt, Send, Undo2, XCircle } from "lucide-react";
+import { Copy, IndianRupee, PackageCheck, Pencil, Receipt, Send, Undo2, XCircle, CornerUpLeft } from "lucide-react";
 import {
   perUnit,
   SUPPLIER_PAYMENT_METHOD_LABELS,
@@ -13,6 +13,7 @@ import {
   todayIso,
   type PurchaseAction,
   type PurchaseDetail,
+  type PurchaseReturnable,
 } from "@hetal/core";
 import { errorMessage } from "@hetal/core/client";
 import { Button, Link, StatusBadge, cn, keyLabel, useConfirm, useShortcuts, useToast } from "@hetal/ui";
@@ -20,6 +21,8 @@ import { useApp, useQuery } from "../context";
 import { AuditList } from "./History";
 import { BackButton, Facts, Panel, Section, useGoBack } from "./Insights";
 import { BillDialog, PayDialog, ReceiveDialog } from "./PurchaseDialogs";
+import { PurchaseReturnDialog } from "./ReturnDialog";
+import { PurchaseNotes, useNotePrint } from "./ReturnNotes";
 import { KeyHint, PurchaseBadge, isLate } from "./purchaseShared";
 import { longDate } from "./period";
 import { LoadError, Loading, Page } from "./shared";
@@ -53,17 +56,24 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
   const { client, nav } = useApp();
   const toast = useToast();
   const confirm = useConfirm();
-  const [dialog, setDialog] = useState<"receive" | "pay" | "bill" | "undo" | null>(null);
+  const [dialog, setDialog] = useState<"receive" | "pay" | "bill" | "undo" | "return" | null>(null);
 
   const open = p.status === "draft" || p.status === "ordered";
   const canReceive = p.status === "ordered" || p.status === "part_received";
   const setOff = p.setOffPaise ?? 0;
-  const left = Math.max(0, p.totalPaise - p.paidPaise - setOff);
+  const returned = p.returnedPaise ?? 0;
+  const left = Math.max(0, p.totalPaise - p.paidPaise - returned - setOff);
   // Under a rupee left is the round-off, not something to pay.
   const canPay = p.status !== "draft" && p.status !== "cancelled" && left >= 100;
-  const roundedOff = p.status === "received" && p.paidPaise > 0 && left < 100 ? left : 0;
-  const canUndo = Boolean(p.lastReceipt?.untouched);
-  const canCancel = open && p.paidPaise === 0;
+  const roundedOff = p.status === "received" && p.paidPaise + returned > 0 && left < 100 ? left : 0;
+  // Once goods have gone back, a receipt is corrected by a stock count, not undone.
+  const canUndo = Boolean(p.lastReceipt?.untouched) && !returned;
+  const canCancel = open && p.paidPaise === 0 && !returned;
+
+  const anyReceived = p.status !== "cancelled" && p.lines.some((l) => l.receivedQty > 0);
+  const returns = useQuery(async () => (anyReceived ? client.get<PurchaseReturnable>(`/api/purchases/${p.ref}/returns`) : null), [p.ref, anyReceived, returned], ["purchases", "stock"]);
+  const canReturn = anyReceived && Boolean(returns.data) && !returns.data!.blocked;
+  const note = useNotePrint();
 
   // The list's "Receive" button arrives with the dialog asked for.
   const asked = new URLSearchParams(nav.search).get("receive") === "1";
@@ -109,6 +119,7 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
     { keys: "e", label: "Edit", group: "This purchase", bar: true, disabled: !open, run: edit },
     { keys: "b", label: "Bill and notes", group: "This purchase", bar: true, disabled: p.status === "cancelled", run: () => setDialog("bill") },
     { keys: "a", label: "Buy again", group: "This purchase", bar: true, run: again },
+    { keys: "t", label: "Send goods back", group: "This purchase", bar: true, disabled: !canReturn, run: () => setDialog("return") },
   ]);
 
   const stillToCome = p.lines.some((l) => l.receivedQty < l.qty) && p.status !== "cancelled";
@@ -156,6 +167,11 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
           <Button variant="secondary" onClick={again} title={`A new purchase with the same lines (${keyLabel("a")})`}>
             <Copy size={16} /> Buy again <KeyHint keys="a" />
           </Button>
+          {canReturn ? (
+            <Button variant="secondary" onClick={() => setDialog("return")}>
+              <CornerUpLeft size={16} /> Return <KeyHint keys="t" />
+            </Button>
+          ) : null}
           {p.status === "part_received" ? (
             <Button variant="ghost" onClick={() => void close()}>
               <XCircle size={16} /> Close short
@@ -218,6 +234,7 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
             )}
             <Sum label="Total" value={formatMoney(p.totalPaise)} strong />
             <Sum label="Paid" value={formatMoney(p.paidPaise)} />
+            {returned ? <Sum label="Sent back (debit notes)" value={formatMoney(returned)} /> : null}
             {setOff ? <Sum label="Taken off their credit" value={formatMoney(setOff)} /> : null}
             {roundedOff ? <Sum label="Rounded off" value={formatMoney(roundedOff)} /> : null}
             <Sum label="Owed now" value={formatMoney(p.duePaise)} strong />
@@ -352,6 +369,12 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
         )}
       </Section>
 
+      {returns.data?.notes.length ? (
+        <Section title="Debit notes" description="Goods sent back to the supplier, taken off what is owed." className="mt-3">
+          <PurchaseNotes notes={returns.data.notes} onPrint={(n) => void note.print("purchases", n.id)} />
+        </Section>
+      ) : null}
+
       <Section title="History" className="mt-3">
         <div className="panel p-3">
           <AuditList entries={p.history} />
@@ -371,6 +394,19 @@ function Detail({ purchase: p, error, onReload, onUpdated, onBack }: { purchase:
           </p>
         </UndoDialog>
       ) : null}
+      {dialog === "return" ? (
+        <PurchaseReturnDialog
+          purchaseRef={p.ref}
+          purchaseNo={p.purchaseNo}
+          onClose={() => setDialog(null)}
+          onDone={(made) => {
+            onReload();
+            returns.reload();
+            void note.print("purchases", made.id);
+          }}
+        />
+      ) : null}
+      {note.sheet}
       {dialog === "receive" ? <ReceiveDialog purchase={p} onClose={() => setDialog(null)} onDone={onUpdated} /> : null}
       {dialog === "bill" ? <BillDialog purchase={p} onClose={() => setDialog(null)} onDone={onUpdated} /> : null}
       {dialog === "pay" ? (

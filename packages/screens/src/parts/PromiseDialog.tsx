@@ -14,7 +14,8 @@ export function PromiseDialog({
   onClose,
   onDone,
 }: {
-  order: { id: string; orderNo: string; totalPaise: number; paidPaise: number };
+  /** The order's payment date, from the order itself or a dues row, is offered as the new commitment's date. */
+  order: { id: string; orderNo: string; totalPaise: number; paidPaise: number; paymentDueDate?: string; extras?: { paymentDueDate: string } };
   promise?: PaymentPromise;
   onClose: () => void;
   onDone: () => void;
@@ -25,7 +26,8 @@ export function PromiseDialog({
   const today = todayIso();
   const due = Math.max(0, order.totalPaise - order.paidPaise);
   const [amount, setAmount] = useState(String((promise?.amountPaise ?? due) / 100));
-  const [dueDate, setDueDate] = useState(promise && promise.dueDate >= today ? promise.dueDate : addDays(today, 1));
+  const agreed = order.paymentDueDate || order.extras?.paymentDueDate || "";
+  const [dueDate, setDueDate] = useState(promise ? (promise.dueDate >= today ? promise.dueDate : addDays(today, 1)) : agreed >= today ? agreed : addDays(today, 1));
   const [dueTime, setDueTime] = useState(promise?.dueTime ?? "");
   const [assignedTo, setAssignedTo] = useState(promise ? (promise.assignedTo ?? DESK) : (user?.id ?? DESK));
   const [note, setNote] = useState(promise?.note ?? "");

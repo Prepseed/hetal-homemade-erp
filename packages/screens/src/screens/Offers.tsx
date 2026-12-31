@@ -41,7 +41,7 @@ const SCOPE_LABELS: Record<OfferScope, string> = { all: "All items", category: "
 const enter = (i: number) => (i < 12 ? { className: "row-enter", style: { "--i": Math.min(i, 6) } as CSSProperties } : { className: undefined, style: undefined });
 
 /** Everything the server needs to save an offer again, with one thing changed. */
-const inputOf = (o: Offer) => ({ name: o.name, kind: o.kind, value: o.value, scope: o.scope, category: o.category, targetId: o.targetId, startsOn: o.startsOn, endsOn: o.endsOn, isActive: o.isActive });
+const inputOf = (o: Offer) => ({ name: o.name, code: o.code ?? "", kind: o.kind, value: o.value, scope: o.scope, category: o.category, targetId: o.targetId, startsOn: o.startsOn, endsOn: o.endsOn, isActive: o.isActive });
 
 function useSwitchOffer(onDone: () => void) {
   const { client } = useApp();
@@ -99,7 +99,7 @@ export function OffersScreen() {
     <Page
       wide
       title="Offers"
-      description="The best running offer applies by itself to each box. Offers never add up."
+      description="The best running offer applies by itself to each box. One with a coupon code applies only where the code is typed. Offers never add up."
       actions={
         <>
           <ExportMenu group="Offers" choices={choices} />
@@ -142,7 +142,7 @@ function OfferList({ offers, onAdd, onOpen, onEdit, onSwitch }: { offers: OfferR
   const body = useRef<HTMLTableSectionElement>(null);
 
   const needle = search.trim().toLowerCase();
-  const rows = offers.filter((o) => (filter === "all" || stateOf(o, today) === filter) && (!needle || o.name.toLowerCase().includes(needle) || o.targetName.toLowerCase().includes(needle)));
+  const rows = offers.filter((o) => (filter === "all" || stateOf(o, today) === filter) && (!needle || [o.name, o.targetName, o.code ?? ""].some((text) => text.toLowerCase().includes(needle))));
   const at = Math.min(selected, Math.max(0, rows.length - 1));
   const current = rows[at];
   const move = (by: number) => {
@@ -219,7 +219,7 @@ function OfferList({ offers, onAdd, onOpen, onEdit, onSwitch }: { offers: OfferR
             { value: "off", label: "Off" },
           ]}
         />
-        <SearchInput className="w-full sm:ml-auto sm:w-72" label="Search offers" placeholder="Offer or item" value={search} onChange={setSearch} delay={150} />
+        <SearchInput className="w-full sm:ml-auto sm:w-72" label="Search offers" placeholder="Offer, item or coupon" value={search} onChange={setSearch} delay={150} />
       </div>
 
       {rows.length ? (
@@ -253,6 +253,7 @@ function OfferList({ offers, onAdd, onOpen, onEdit, onSwitch }: { offers: OfferR
                   >
                     <td className="min-w-40">
                       <span className="block font-semibold">{o.name}</span>
+                      {o.code ? <StatusBadge tone="info">Coupon {o.code}</StatusBadge> : null}
                       <span className="block text-xs text-slate-500">
                         {o.createdBy} · {formatDay(o.createdAt.slice(0, 10))}
                       </span>
@@ -312,6 +313,7 @@ function OfferPanel({ id, version, onClose, onEdit, onSwitch }: { id: string; ve
             {(
               [
                 ["Discount", discountText(offer)],
+                ["Coupon", offer.code || "None: applies by itself"],
                 ["Applies to", offer.targetName],
                 ["From", formatDay(offer.startsOn)],
                 ["To", formatDay(offer.endsOn)],
@@ -391,6 +393,7 @@ function OfferForm({ offer, onClose, onSaved }: { offer: Offer | null; onClose: 
   const catalogue = useQuery(() => client.get<Catalogue>("/api/catalogue"), [], ["catalogue"]);
   const today = todayIso();
   const [name, setName] = useState(offer?.name ?? "");
+  const [code, setCode] = useState(offer?.code ?? "");
   const [kind, setKind] = useState<OfferKind>(offer?.kind ?? "percent");
   const [value, setValue] = useState(offer ? String(offer.kind === "percent" ? offer.value : offer.value / 100) : "");
   const [scope, setScope] = useState<OfferScope>(offer?.scope ?? "all");
@@ -403,7 +406,7 @@ function OfferForm({ offer, onClose, onSaved }: { offer: Offer | null; onClose: 
   const percent = kind === "percent" ? Number(value) || 0 : 0;
   const stored = kind === "percent" ? (Number.isInteger(percent) ? percent : 0) : toPaise(value);
   const items = scope === "box" ? (catalogue.data?.boxTypes ?? []) : (catalogue.data?.products ?? []);
-  const options = items.filter((item) => item.isActive || item.id === targetId).map((item) => ({ value: item.id, label: item.name }));
+  const options = items.filter((item) => item.isActive || item.id === targetId).map((item) => ({ value: item.id, label: item.name, code: "code" in item ? item.code : undefined }));
   const target = options.find((o) => o.value === targetId);
   const valueError = kind === "percent" && value && (stored < 1 || stored > 90) ? "A whole number from 1 to 90" : fields.value;
   const datesWrong = Boolean(startsOn && endsOn && startsOn > endsOn);
@@ -413,6 +416,7 @@ function OfferForm({ offer, onClose, onSaved }: { offer: Offer | null; onClose: 
   const submit = () => {
     const body = {
       name: name.trim(),
+      code,
       kind,
       value: stored,
       scope,
@@ -437,6 +441,9 @@ function OfferForm({ offer, onClose, onSaved }: { offer: Offer | null; onClose: 
     <FormDialog title={offer ? `Edit: ${offer.name}` : "Add offer"} submit={offer ? "Save offer" : "Add offer"} size="lg" busy={busy} error={error ?? catalogue.error} disabled={incomplete} onClose={onClose} onSubmit={submit}>
       <Field label="Name" htmlFor="offer-name" error={fields.name}>
         <Input id="offer-name" autoFocus={hasMouse()} maxLength={80} placeholder="Diwali week" value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="Coupon code" htmlFor="offer-code" optional error={fields.code} hint={code ? "Applies only to a bill or order where this code is typed" : "Blank: the offer applies by itself"}>
+        <Input id="offer-code" maxLength={16} autoComplete="off" spellCheck={false} className="uppercase" placeholder="DIWALI10" value={code} onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ""))} />
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Kind of discount">
@@ -496,7 +503,8 @@ function OfferForm({ offer, onClose, onSaved }: { offer: Offer | null; onClose: 
       <Switch checked={isActive} onChange={setActive} label="Switched on" />
       {!incomplete ? (
         <Notice tone={isActive ? "info" : "neutral"}>
-          {discountText({ kind, value: stored })} {appliesTo}, on orders booked {startsOn === endsOn ? `on ${formatDay(startsOn)}` : `from ${formatDay(startsOn)} to ${formatDay(endsOn)}`}.
+          {discountText({ kind, value: stored })} {appliesTo}, on orders booked {startsOn === endsOn ? `on ${formatDay(startsOn)}` : `from ${formatDay(startsOn)} to ${formatDay(endsOn)}`}
+          {code ? `, where the coupon ${code} is typed` : ""}.
           {isActive ? "" : " It is switched off, so it applies to nothing."}
         </Notice>
       ) : null}

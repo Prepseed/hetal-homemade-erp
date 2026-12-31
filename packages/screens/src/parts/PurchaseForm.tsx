@@ -244,7 +244,7 @@ function PurchaseForm({
       .sort((a, b) => Number(a.kind === "product") - Number(b.kind === "product"))
       .map((i) => {
         const group = i.kind === "product" ? "Finished goods" : i.group;
-        return { value: itemKey(i), label: i.name, hint: `${group} · ${formatQty(i.onHandQty, i.unit)}`, keywords: `${group} ${i.group}` };
+        return { value: itemKey(i), label: i.name, code: i.code, hint: `${group} · ${formatQty(i.onHandQty, i.unit)}`, keywords: `${group} ${i.group}` };
       });
 
   /* ---------------------------------------------------------------- saving */

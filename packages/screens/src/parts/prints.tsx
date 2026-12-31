@@ -1,5 +1,5 @@
 /** The kitchen's two documents on paper: the packers' Sales Order and the production sheet. The bill is InvoiceDocument. */
-import { formatDay, formatMoney, formatWeight, offerSavings, type OrderDetail, type ProductionSheet, type Settings, timeLabel } from "@hetal/core";
+import { formatDay, formatMoney, formatWeight, freeValue, offerSavings, type OrderDetail, type ProductionSheet, type Settings, timeLabel } from "@hetal/core";
 import { dueAtDoor } from "./shared";
 
 export function SalesOrderPrint({ order, settings }: { order: OrderDetail; settings: Settings }) {
@@ -28,6 +28,22 @@ export function SalesOrderPrint({ order, settings }: { order: OrderDetail; setti
         <b>{order.customerName}</b> · {order.phone}
       </p>
       {order.address ? <p>{order.address}</p> : null}
+      {order.extras?.contactName || order.extras?.contactPhone ? (
+        <p>
+          Contact person: <b>{[order.extras.contactName, order.extras.contactPhone].filter(Boolean).join(" · ")}</b>
+        </p>
+      ) : null}
+      {order.extras?.poNumber || order.extras?.poDate || order.extras?.paymentDueDate ? (
+        <p>
+          {[
+            order.extras.poNumber ? `PO no. ${order.extras.poNumber}` : "",
+            order.extras.poDate ? `PO date ${formatDay(order.extras.poDate)}` : "",
+            order.extras.paymentDueDate ? `Payment due ${formatDay(order.extras.paymentDueDate)}` : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
+      ) : null}
       {delivery && order.delivery?.person ? (
         <p>
           Delivery by: <b>{order.delivery.person}</b>
@@ -55,6 +71,7 @@ export function SalesOrderPrint({ order, settings }: { order: OrderDetail; setti
                 <b>{l.title}</b>
                 {l.detail ? <div>{l.detail}</div> : null}
                 {l.offerName ? <div>Offer: {l.offerName}</div> : null}
+                {l.complimentary ? <div className="font-bold">Complimentary</div> : null}
               </td>
               <td>{l.sleeve ? `Yes (${l.boxes})` : "—"}</td>
               <td>{l.separateBag ? `Yes (${l.boxes})` : "—"}</td>
@@ -71,12 +88,14 @@ export function SalesOrderPrint({ order, settings }: { order: OrderDetail; setti
       <p className="mt-2 text-base font-bold">
         Total boxes: {order.boxes} · Sleeves: {sleeves} · Separate bags: {bags}
       </p>
-      {order.discountPaise || saved > 0 || collect ? (
+      {order.discountPaise || saved > 0 || collect || freeValue(order.lines) ? (
         <p className="mt-1">
           Order total {formatMoney(order.totalPaise)}
           {saved > 0 ? ` · offers ${formatMoney(saved)} off` : ""}
+          {freeValue(order.lines) ? ` · complimentary ${formatMoney(freeValue(order.lines))} not charged` : ""}
           {order.discountPaise ? ` · discount ${formatMoney(order.discountPaise)}` : ""}
-          {order.paidPaise ? ` · paid ${formatMoney(order.paidPaise)}` : ""}
+          {order.paidPaise - (order.returnedPaise ?? 0) ? ` · paid ${formatMoney(order.paidPaise - (order.returnedPaise ?? 0))}` : ""}
+          {order.returnedPaise ? ` · returned ${formatMoney(order.returnedPaise)}` : ""}
         </p>
       ) : null}
       {order.notes ? (
@@ -128,6 +147,7 @@ export function SheetPrint({ sheet, settings }: { sheet: ProductionSheet; settin
             <tr key={r.productId}>
               <td>
                 <b>{r.name}</b>
+                {r.code ? ` (${r.code})` : ""}
               </td>
               <td className="num">{r.boxes250 || ""}</td>
               <td className="num">{r.boxes300 || ""}</td>

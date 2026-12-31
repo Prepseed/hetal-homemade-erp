@@ -117,7 +117,8 @@ function Detail({ item, catalogue, stock, error, onReload, onBack }: { item: Ite
   if (!record) return null;
 
   const today = todayIso();
-  const running = item.offers.filter((o) => o.isActive && o.startsOn <= today && o.endsOn >= today);
+  // A coupon's price is only for whoever has the code.
+  const running = item.offers.filter((o) => o.isActive && !o.code && o.startsOn <= today && o.endsOn >= today);
   const prices = product
     ? PRICES.flatMap(([field, label]) => {
         const paise = product[field];
@@ -131,6 +132,7 @@ function Detail({ item, catalogue, stock, error, onReload, onBack }: { item: Ite
 
   const facts: Fact[] = product
     ? [
+        { label: "Code", value: product.code ?? "" },
         { label: "Category", value: CATEGORY_LABELS[product.category] },
         { label: "Shelf life", value: shelfLife(product) },
         { label: "Pieces per 250 g", value: product.piecesPer250g },
@@ -201,7 +203,7 @@ function Detail({ item, catalogue, stock, error, onReload, onBack }: { item: Ite
           {running.length ? <StatusBadge tone="info">Offer running</StatusBadge> : null}
         </span>
       }
-      description={product ? `${CATEGORY_LABELS[product.category]} · shelf life ${shelfLife(product)}` : `Special box · ${box!.pieces} pieces`}
+      description={product ? `${product.code ? `Code ${product.code} · ` : ""}${CATEGORY_LABELS[product.category]} · shelf life ${shelfLife(product)}` : `Special box · ${box!.pieces} pieces`}
       actions={
         <Button onClick={() => setEditing(true)}>
           <Pencil size={16} /> Edit {word} (E)
@@ -341,7 +343,7 @@ function Detail({ item, catalogue, stock, error, onReload, onBack }: { item: Ite
               {item.offers.map((o) => (
                 <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
                   <span className="min-w-0">
-                    <span className="font-semibold">{o.name}</span> <span className="text-slate-600">· {offerText(o)}</span>
+                    <span className="font-semibold">{o.name}</span> <span className="text-slate-600">· {offerText(o)}{o.code ? ` · with coupon ${o.code}` : ""}</span>
                     <span className="block text-xs text-slate-500">
                       {formatDay(o.startsOn)} to {formatDay(o.endsOn)}
                     </span>
