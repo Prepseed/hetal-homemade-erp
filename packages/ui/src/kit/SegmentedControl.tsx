@@ -28,6 +28,8 @@ export interface SegmentedControlProps<V extends string = string> {
   size?: "sm" | "md";
   /** Stretches to the width of its container and shares it between the segments. */
   fullWidth?: boolean;
+  /** Goes onto a second line when the segments do not fit, rather than scrolling. */
+  wrap?: boolean;
   /** Form field name for a plain `<form>` post. Defaults to a generated one, unique per control. */
   name?: string;
   disabled?: boolean;
@@ -49,7 +51,7 @@ const SIZES = {
  * Use it for a VALUE or a mode of one view. When each choice swaps a whole panel of content with its own heading, use `Tabs` (it has the tab / tabpanel
  * semantics for that); for a question with explanations, `RadioGroup`.
  */
-export function SegmentedControl<V extends string = string>({ label, options, value, onChange, size = "md", fullWidth = false, name, disabled = false, className }: SegmentedControlProps<V>) {
+export function SegmentedControl<V extends string = string>({ label, options, value, onChange, size = "md", fullWidth = false, wrap = false, name, disabled = false, className }: SegmentedControlProps<V>) {
   const autoId = useId();
   const groupName = name ?? `${autoId}-segments`;
   const track = useRef<HTMLDivElement>(null);
@@ -90,7 +92,7 @@ export function SegmentedControl<V extends string = string>({ label, options, va
       role="radiogroup"
       aria-label={label}
       aria-disabled={disabled || undefined}
-      className={cn("relative max-w-full min-w-0 gap-0.5 overflow-x-auto overflow-y-hidden overscroll-x-contain rounded-control bg-slate-200/60 p-0.5 [scrollbar-width:none]", fullWidth ? "flex w-full" : "inline-flex", className)}
+      className={cn("relative max-w-full min-w-0 gap-0.5 rounded-control bg-slate-200/60 p-0.5", wrap ? "flex-wrap" : "overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none]", fullWidth ? "flex w-full" : "inline-flex", className)}
     >
       {chip ? (
         <span

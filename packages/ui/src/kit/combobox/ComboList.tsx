@@ -63,6 +63,7 @@ export function ComboList<D>({ id, options, active, selected, query, maxHeight, 
           >
             <span className="min-w-0 flex-1">
               <span className="block truncate">
+                {option.code ? <span className="mr-1.5 rounded bg-slate-100 px-1 text-[11px] font-medium text-slate-600 tabular-nums">{option.code}</span> : null}
                 {highlight(option.label, query).map((part, i) =>
                   part.match ? (
                     <mark key={i} className="bg-transparent font-semibold text-brand-700">

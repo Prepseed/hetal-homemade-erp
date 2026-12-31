@@ -146,7 +146,7 @@ export function Combobox<D = unknown>(props: ComboboxProps<D>) {
     resetServer();
   }, [mode, forget, resetServer]);
 
-  const longest = options.reduce((most, o) => Math.max(most, o.label.length + (o.hint ? o.hint.length + 3 : 0)), 0);
+  const longest = options.reduce((most, o) => Math.max(most, o.label.length + (o.hint ? o.hint.length + 3 : 0) + (o.code ? o.code.length + 2 : 0)), 0);
   const floating = useFloatingPanel<HTMLDivElement>({
     minWidth: mode === "select" ? Math.min(360, Math.max(searchable ? 232 : 136, longest * 7.5 + 68)) : 288,
     preferredHeight: Math.min(LIST_HEIGHT + SEARCH_HEIGHT, (loadOptions ? 6 : options.length) * 38 + (searchable ? SEARCH_HEIGHT : 0) + 12),

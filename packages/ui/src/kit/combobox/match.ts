@@ -5,6 +5,8 @@
  *    Only that block is stripped, NOT every Unicode mark: Gujarati / Hindi vowel signs are marks too and are part of the word.
  *  - Ranked: the label starts with the term, then its initials do ("co" = Cashew Orange), then a word starts with it, then
  *    it is somewhere inside, then every word of the term is, then only the keywords match. Stable within a rank.
+ *  - A short code typed in full comes before everything, so "KK1" and Enter takes that item; a code begun comes just after
+ *    the labels that start with the term.
  */
 
 const MARKS = /[\u0300-\u036f]/g;
@@ -38,12 +40,19 @@ function locate(text: string, term: string): Hit | null {
 }
 
 /** The options matching `query`, best first. An empty query returns them all, in their own order. */
-export function filterOptions<O extends { label: string; keywords?: string }>(options: readonly O[], query: string): readonly O[] {
+export function filterOptions<O extends { label: string; keywords?: string; code?: string }>(options: readonly O[], query: string): readonly O[] {
   const term = prepare(query);
   if (!term) return options;
+  const rankOf = (option: O) => {
+    const code = option.code ? normalize(option.code) : "";
+    if (code === term) return -1;
+    const found = locate(normalize(option.label), term)?.rank ?? (option.keywords && locate(normalize(option.keywords), term) ? 5 : undefined);
+    if (code.startsWith(term)) return Math.min(found ?? 0.5, 0.5);
+    return found;
+  };
   return options
-    .map((option) => ({ option, rank: locate(normalize(option.label), term)?.rank ?? (option.keywords && locate(normalize(option.keywords), term) ? 5 : -1) }))
-    .filter((entry) => entry.rank >= 0)
+    .map((option) => ({ option, rank: rankOf(option) }))
+    .filter((entry): entry is { option: O; rank: number } => entry.rank !== undefined)
     .sort((a, b) => a.rank - b.rank)
     .map((entry) => entry.option);
 }

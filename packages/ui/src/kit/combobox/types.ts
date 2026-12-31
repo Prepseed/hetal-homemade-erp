@@ -7,6 +7,8 @@ export interface ComboboxOption<D = unknown> {
   description?: string;
   /** Extra words the local search also matches. Never shown. */
   keywords?: string;
+  /** An item's short code, shown before the label. Typed in full, it puts the row first. */
+  code?: string;
   disabled?: boolean;
   /** The record behind the row, handed back when it is chosen. */
   data?: D;
